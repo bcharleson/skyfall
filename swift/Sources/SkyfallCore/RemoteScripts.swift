@@ -70,6 +70,8 @@ private func withLinesJoined(_ text: String) -> String {
     let scalars = Array(text.unicodeScalars)
     var result = String.UnicodeScalarView()
     var quote: Unicode.Scalar?
+    /// Inside $'...', where a backslash works as it does outside quotes.
+    var escapes = false
     var inComment = false
     var startsWord = true
     var index = 0
@@ -78,9 +80,10 @@ private func withLinesJoined(_ text: String) -> String {
         let next = index + 1 < scalars.count ? scalars[index + 1] : nil
         index += 1
         if scalar == "\n" { inComment = false }
-        if !inComment, scalar == "\\", quote != "'", let next {
+        if !inComment, scalar == "\\", quote != "'" || escapes, let next {
             index += 1
-            if next == "\n" { continue }
+            // In $'...' the pair stays, but it still ends no quote.
+            if next == "\n", !escapes { continue }
             result.append(scalar)
             result.append(next)
             startsWord = false
@@ -88,9 +91,10 @@ private func withLinesJoined(_ text: String) -> String {
         }
         if !inComment {
             if let open = quote {
-                if scalar == open { quote = nil }
+                if scalar == open { (quote, escapes) = (nil, false) }
             } else if scalar == "'" || scalar == "\"" {
                 quote = scalar
+                escapes = scalar == "'" && result.last == "$"
             } else if scalar == "#", startsWord {
                 inComment = true
             }

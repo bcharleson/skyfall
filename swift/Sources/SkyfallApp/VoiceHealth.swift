@@ -44,15 +44,17 @@ final class VoiceHealth {
     /// empty when the stack is complete. Same paths VoiceEngine loads.
     static func missingVoiceParts(modelsRoot: URL, engine: VoiceEngineKind = .parakeet) -> [String] {
         // Apple SpeechAnalyzer ships with the OS; nothing to download.
-        guard engine == .parakeet else { return [] }
+        guard engine != .appleSpeechAnalyzer else { return [] }
         var missing: [String] = []
         if sherpaLibraryPath(modelsRoot: modelsRoot) == nil { missing.append("speech runtime") }
-        if parakeetDirectory(modelsRoot: modelsRoot) == nil { missing.append("Parakeet speech model") }
+        if engine == .parakeet, parakeetDirectory(modelsRoot: modelsRoot) == nil { missing.append("Parakeet speech model") }
         let vad = modelsRoot.appendingPathComponent("voice/silero_vad_v5.onnx")
         if !FileManager.default.fileExists(atPath: vad.path) { missing.append("voice detector") }
+        if engine == .fluidVoice, !VoiceEngineKind.hasFluidModel { missing.append(fluidModel) }
         return missing
     }
 
+    private static let fluidModel = "FluidVoice speech model"
     private static let missingPrefix = "Voice off: "
 
     /// The parts are installed now: take the message about them down.
@@ -63,7 +65,11 @@ final class VoiceHealth {
     }
 
     static func missingMessage(_ parts: [String]) -> String {
-        let list = ListFormatter.localizedString(byJoining: parts)
+        // Skyfall reads that one and never downloads it.
+        if parts == [fluidModel] {
+            return "\(missingPrefix)no speech model from FluidVoice. Download Parakeet in FluidVoice, or choose another engine in Settings › Voice"
+        }
+        let list = ListFormatter.localizedString(byJoining: parts.filter { $0 != fluidModel })
         return "\(missingPrefix)\(list) not installed. Download in Settings › Models"
     }
 

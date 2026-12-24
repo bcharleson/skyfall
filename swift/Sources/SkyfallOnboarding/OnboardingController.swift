@@ -102,11 +102,16 @@ public final class OnboardingController {
     public var modelsRoot: URL { SkyfallCore.modelRoot() }
 
     /// The artifacts the user selected: the model always, voice optionally.
-    /// Apple SpeechAnalyzer needs no downloads; Parakeet needs the voice artifacts.
+    /// Apple SpeechAnalyzer needs no downloads; Parakeet needs the voice artifacts,
+    /// FluidVoice's model only those that detect speech.
     public func artifacts(includeVoice: Bool, engine: VoiceEngineKind = .parakeet) -> [ModelArtifact] {
         var result = lock.model
-        if includeVoice && engine == .parakeet {
-            result += lock.voice
+        if includeVoice {
+            switch engine {
+            case .parakeet: result += lock.voice
+            case .fluidVoice: result += lock.voiceDetection
+            case .appleSpeechAnalyzer: break
+            }
         }
         return result
     }

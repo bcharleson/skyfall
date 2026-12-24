@@ -509,7 +509,7 @@ private struct SettingsPane: View {
         .disabled(!micEnabled)
         Section("Speech") {
             Picker(selection: $voiceEngine) {
-                ForEach(VoiceEngineKind.allCases, id: \.self) { kind in
+                ForEach(VoiceEngineKind.choices(chosen: voiceEngine), id: \.self) { kind in
                     Text(kind.displayName).tag(kind)
                 }
             } label: {

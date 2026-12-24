@@ -62,6 +62,8 @@ public struct ModelsLock: Equatable, Sendable {
 
     public var model: [ModelArtifact] { artifacts.filter { $0.group == "model" } }
     public var voice: [ModelArtifact] { artifacts.filter { $0.group == "voice" } }
+    /// What voice needs when another app's model does the recognizing.
+    public var voiceDetection: [ModelArtifact] { voice.filter { !$0.id.hasPrefix("parakeet") } }
 
     // MARK: Parsing
 

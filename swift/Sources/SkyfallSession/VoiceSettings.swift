@@ -1,4 +1,5 @@
 import Foundation
+import SkyfallVoice
 
 // ---------------------------------------------------------------------------
 // Voice activation: hands-free, after "Hey Skyfall", or hold to talk
@@ -16,19 +17,33 @@ public enum VoiceActivation: String, Sendable {
 public enum VoiceEngineKind: String, Sendable, CaseIterable {
     /// Parakeet TDT via sherpa-onnx (the default, recommended).
     case parakeet
+    /// The Parakeet model FluidVoice downloaded, on the Neural Engine.
+    case fluidVoice
     /// Apple's on-device SpeechAnalyzer + DictationTranscriber.
     case appleSpeechAnalyzer
 
     public var displayName: String {
         switch self {
         case .parakeet: return "Parakeet TDT 0.6B int8"
+        case .fluidVoice: return "FluidVoice\u{2019}s model"
         case .appleSpeechAnalyzer: return "Apple SpeechAnalyzer"
         }
+    }
+
+    /// Whether FluidVoice left a model on this Mac that Skyfall can read.
+    public static var hasFluidModel: Bool { !FluidSpeechModel.installed().isEmpty }
+
+    /// The engines to choose from: FluidVoice's only where its model is.
+    public static func choices(
+        chosen: VoiceEngineKind, hasFluidModel: Bool = Self.hasFluidModel
+    ) -> [VoiceEngineKind] {
+        allCases.filter { $0 != .fluidVoice || chosen == .fluidVoice || hasFluidModel }
     }
 
     public var detail: String {
         switch self {
         case .parakeet: return "Recommended · best at general commands, needs a download"
+        case .fluidVoice: return "Parakeet on the Neural Engine \u{B7} already on this Mac, shared with FluidVoice"
         case .appleSpeechAnalyzer: return "Best at the names of your apps · on this Mac, no extra model"
         }
     }

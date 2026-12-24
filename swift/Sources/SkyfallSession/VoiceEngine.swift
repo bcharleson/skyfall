@@ -11,6 +11,54 @@ public enum VoiceEngineError: Error {
     case sherpaLibraryMissing
     case parakeetDirectoryMissing
     case vadModelMissing
+    case fluidModelMissing
+}
+
+/// Cuts the microphone's audio into segments and turns each into text.
+public protocol SpeechEngine: Sendable {
+    var segmenter: SpeechSegmenter { get }
+    func transcribe(_ samples: [Float]) async throws -> String
+}
+
+private func loadSherpa(modelsRoot: URL) throws -> SherpaLibrary {
+    guard let libraryPath = sherpaLibraryPath(modelsRoot: modelsRoot) else {
+        throw VoiceEngineError.sherpaLibraryMissing
+    }
+    // The dylib loads libonnxruntime.dylib through @rpath; set the search
+    // path before dlopen, like the voice bench does.
+    setenv("DYLD_LIBRARY_PATH", sherpaLibraryDirectory(libraryPath).path, 1)
+    return try SherpaLibrary(path: libraryPath.path)
+}
+
+private func loadSegmenter(library: SherpaLibrary, modelsRoot: URL, silenceMs: Double) throws -> SpeechSegmenter {
+    let vadModel = modelsRoot.appendingPathComponent("voice/silero_vad_v5.onnx")
+    guard FileManager.default.fileExists(atPath: vadModel.path) else {
+        throw VoiceEngineError.vadModelMissing
+    }
+    // Round 6's recommendation: 300 ms of silence closes a segment.
+    return SpeechSegmenter(detector: try SherpaVad(
+        library: library, vadModel: vadModel,
+        settings: VadSettings(minSilenceDuration: Float(silenceMs / 1000))
+    ))
+}
+
+/// The same voice detection, with the model FluidVoice downloaded behind it.
+/// The segmenter has one owner at a time, as in `VoiceEngine`.
+public final class FluidVoiceEngine: SpeechEngine, @unchecked Sendable {
+    public let recognizer: FluidRecognizer
+    public let segmenter: SpeechSegmenter
+
+    public init(modelsRoot: URL, silenceMs: Double = 300) async throws {
+        guard let model = FluidSpeechModel.installed().first else { throw VoiceEngineError.fluidModelMissing }
+        segmenter = try loadSegmenter(
+            library: loadSherpa(modelsRoot: modelsRoot), modelsRoot: modelsRoot, silenceMs: silenceMs
+        )
+        recognizer = try await FluidRecognizer(model: model)
+    }
+
+    public func transcribe(_ samples: [Float]) async throws -> String {
+        try await recognizer.transcribe(samples)
+    }
 }
 
 /// The Parakeet TDT v3 (int8) directory under `<models root>/voice/`.
@@ -34,7 +82,7 @@ public func parakeetDirectory(modelsRoot: URL) -> URL? {
 /// The sherpa handles are used from the audio thread (VAD accept/pop), the
 /// segment queue (transcribe), and the session thread (reset) — one owner per
 /// handle at a time, by construction; the class itself carries no state.
-public final class VoiceEngine: @unchecked Sendable {
+public final class VoiceEngine: SpeechEngine, @unchecked Sendable {
     public let library: SherpaLibrary
     public let recognizer: SherpaRecognizer
     public let segmenter: SpeechSegmenter
@@ -43,28 +91,16 @@ public final class VoiceEngine: @unchecked Sendable {
     ///   segment; 300 is round 6's recommendation, the early-endpoint
     ///   measurement runs 200.
     public init(modelsRoot: URL, silenceMs: Double = 300) throws {
-        guard let libraryPath = sherpaLibraryPath(modelsRoot: modelsRoot) else {
-            throw VoiceEngineError.sherpaLibraryMissing
-        }
-        // The dylib loads libonnxruntime.dylib through @rpath; set the search
-        // path before dlopen, like the voice bench does.
-        setenv("DYLD_LIBRARY_PATH", sherpaLibraryDirectory(libraryPath).path, 1)
-        library = try SherpaLibrary(path: libraryPath.path)
-
+        library = try loadSherpa(modelsRoot: modelsRoot)
         guard let parakeet = parakeetDirectory(modelsRoot: modelsRoot) else {
             throw VoiceEngineError.parakeetDirectoryMissing
         }
         recognizer = try SherpaRecognizer(library: library, model: .parakeet, paths: SherpaModelPaths(directory: parakeet))
 
-        let vadModel = modelsRoot.appendingPathComponent("voice/silero_vad_v5.onnx")
-        guard FileManager.default.fileExists(atPath: vadModel.path) else {
-            throw VoiceEngineError.vadModelMissing
-        }
-        // Round 6's recommendation: 300 ms of silence closes a segment.
-        let vad = try SherpaVad(
-            library: library, vadModel: vadModel,
-            settings: VadSettings(minSilenceDuration: Float(silenceMs / 1000))
-        )
-        segmenter = SpeechSegmenter(detector: vad)
+        segmenter = try loadSegmenter(library: library, modelsRoot: modelsRoot, silenceMs: silenceMs)
+    }
+
+    public func transcribe(_ samples: [Float]) async throws -> String {
+        try recognizer.transcribe(samples)
     }
 }

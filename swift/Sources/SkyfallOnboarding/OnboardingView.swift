@@ -378,6 +378,16 @@ public struct OnboardingRootView: View {
                     state.setIncludeVoice(true)
                     state.setVoiceEngine(.parakeet)
                 }
+                if state.voiceEngine == .fluidVoice || VoiceEngineKind.hasFluidModel {
+                    voiceChoice(
+                        title: "FluidVoice\u{2019}s model",
+                        detail: "Parakeet from FluidVoice, already on this Mac · \(size(of: controller.lock.voiceDetection)) for speech detection",
+                        selected: state.includeVoice && state.voiceEngine == .fluidVoice
+                    ) {
+                        state.setIncludeVoice(true)
+                        state.setVoiceEngine(.fluidVoice)
+                    }
+                }
                 voiceChoice(
                     title: "Apple SpeechAnalyzer",
                     detail: "On-device Apple speech recognition · no model download",
@@ -393,12 +403,12 @@ public struct OnboardingRootView: View {
                 ) { state.setIncludeVoice(false) }
             }
 
-            if state.includeVoice && state.voiceEngine == .parakeet {
+            if state.includeVoice && state.voiceEngine != .appleSpeechAnalyzer {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("Included with Parakeet")
+                    Text(state.voiceEngine == .parakeet ? "Included with Parakeet" : "For speech detection")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                    ForEach(controller.lock.voice) { artifact in
+                    ForEach(state.voiceEngine == .parakeet ? controller.lock.voice : controller.lock.voiceDetection) { artifact in
                         artifactCard(artifact)
                     }
                 }
@@ -418,7 +428,11 @@ public struct OnboardingRootView: View {
     }
 
     private var voiceDownloadSize: String {
-        DownloadFooter.sizeLabel(controller.lock.voice.reduce(Int64(0)) { $0 + $1.bytes })
+        size(of: controller.lock.voice)
+    }
+
+    private func size(of artifacts: [ModelArtifact]) -> String {
+        DownloadFooter.sizeLabel(artifacts.reduce(Int64(0)) { $0 + $1.bytes })
     }
 
     private func voiceChoice(

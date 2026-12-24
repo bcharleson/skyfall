@@ -54,13 +54,15 @@ private let remoteScript: NSRegularExpression = {
 
 /// True for shell text that downloads a script and runs it.
 func runsDownloadedScript(_ text: String) -> Bool {
+    let visible = (withoutInvisibles(text) ?? text)
+        // A shell takes a backslash and the line break after it out, even
+        // inside a word.
+        .replacingOccurrences(of: #"\\\r?\n"#, with: "", options: .regularExpression)
     // Most text: nothing to look at.
-    let visible = withoutInvisibles(text) ?? text
     let bare = visible.filter { !"'\"\\".contains($0) }
     guard ["curl", "wget"].contains(where: { bare.range(of: $0, options: .caseInsensitive) != nil }) else { return false }
     let joined = visible
-        // A command goes on after a backslash or a pipe at the end of a line.
-        .replacingOccurrences(of: #"\\\r?\n"#, with: " ", options: .regularExpression)
+        // A command goes on after a pipe at the end of a line.
         .replacingOccurrences(of: #"(?<=\S[ \t]?)\|[ \t]*\r?\n(?!\s*\|)"#, with: "| ", options: .regularExpression)
         .replacingOccurrences(of: #"\$\{?IFS\}?"#, with: " ", options: .regularExpression)
     // Quotes inside a word change nothing for a shell: b"a"sh.

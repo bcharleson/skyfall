@@ -10,6 +10,7 @@ struct SkyfallVoiceBench: AsyncParsableCommand {
         subcommands: [
             VoiceGenerate.self,
             Run.self,
+            Engines.self,
             Echo.self,
             BargeIn.self,
             Record.self,

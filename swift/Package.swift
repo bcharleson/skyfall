@@ -19,6 +19,9 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
         // Replaces the installed app: exact, so a new version is read first.
         .package(url: "https://github.com/mxcl/AppUpdater", exact: "4.2.2"),
+        // Runs the speech models FluidVoice downloaded. No traits: neither
+        // text-to-speech nor its prebuilt binary is needed.
+        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.7", traits: []),
     ],
     targets: [
         .target(name: "SkyfallLiteRT"),
@@ -44,7 +47,10 @@ let package = Package(
         // `swift build` of the existing targets is unaffected;
         // skyfall-voice-bench dlopen's sherpa-onnx at runtime like
         // SkyfallLiteRT does.
-        .target(name: "SkyfallVoice", dependencies: ["SkyfallCore", "CSherpaOnnx"]),
+        .target(name: "SkyfallVoice", dependencies: [
+            "SkyfallCore", "CSherpaOnnx",
+            .product(name: "FluidAudio", package: "FluidAudio"),
+        ]),
         .executableTarget(
             name: "skyfall-voice-bench",
             dependencies: [

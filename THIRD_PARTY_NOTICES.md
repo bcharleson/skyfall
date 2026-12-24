@@ -11,6 +11,7 @@ are not.
 | [swift-argument-parser](https://github.com/apple/swift-argument-parser) (Apple, 1.5.0) | Apache-2.0 | The `skyfall` CLI and the app's command surface |
 | [AppUpdater](https://github.com/mxcl/AppUpdater) (Max Howell, 4.2.2) | Unlicense | Updates from GitHub releases |
 | [Version](https://github.com/mxcl/Version) (Max Howell, 2.2.4) | Apache-2.0 | Used by AppUpdater |
+| [FluidAudio](https://github.com/FluidInference/FluidAudio) (Fluid Inference, 0.18.7) | Apache-2.0 | Runs the speech models FluidVoice downloaded; those are read in place, not distributed. No code of FluidVoice (GPL-3.0) is used |
 
 ## Ported code
 

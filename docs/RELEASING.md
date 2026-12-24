@@ -12,7 +12,7 @@ config/models.lock      SHA-256 + URL of the model onboarding downloads
 
 ## 0. Prerequisites
 
-- Xcode 27 command line tools (`swift build`, `codesign`, `hdiutil`,
+- Xcode 27.1 or later command line tools (`swift build`, `codesign`, `hdiutil`,
   `notarytool`, `stapler`).
 - `python3` (12+) on PATH - `scripts/fetch_runtime.sh` uses it to resolve the
   pinned wheels from PyPI.

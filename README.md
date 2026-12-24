@@ -169,7 +169,7 @@ warm engine the model loads in ~2–3 s from the persistent cache under
 ## Building and running
 
 Requirements: an Apple silicon Mac on macOS 27 or later (the Neural Engine
-runtime needs it), a Swift 6.4+ toolchain (Xcode 27+), **Accessibility**
+runtime needs it), a Swift 6.4+ toolchain (Xcode 27.1+), **Accessibility**
 permission for your terminal (live tree walk) and **Screen Recording** for
 capture. The package dependencies are `swift-argument-parser` and
 [`AppUpdater`](https://github.com/mxcl/AppUpdater) (updates from GitHub releases).
@@ -363,7 +363,14 @@ ignored. You can talk over it.
 
 Apple SpeechAnalyzer can replace Parakeet and Silero VAD without another model
 download. It gets the names of your apps as hints, and a fresh analyzer for each
-phrase, because a used one loses words. The code is in
+phrase, because a used one loses words.
+
+If [FluidVoice](https://github.com/altic-dev/FluidVoice) has downloaded a Parakeet
+model, Skyfall can use that one, through the same open library
+([FluidAudio](https://github.com/FluidInference/FluidAudio)) and on the Neural Engine.
+It reads the model where it is and never changes it; Silero VAD still finds the
+speech. `skyfall-voice-bench engines --clips <folder>` compares the installed models.
+The code is in
 [`SkyfallVoice`](swift/Sources/SkyfallVoice) and
 [`SkyfallSession`](swift/Sources/SkyfallSession);
 `scripts/make_voice_diagram.py` draws the timeline.

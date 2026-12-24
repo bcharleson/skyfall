@@ -7,6 +7,18 @@
   common words in German, French, Spanish, Portuguese, Italian and Dutch.
 - **Second opinion on your own requests:** when Skyfall picks a button you did not
   name, the model on this Mac can have you asked before it is clicked.
+- **FluidVoice's speech model:** if FluidVoice has downloaded Parakeet, Settings › Voice
+  can use that very model, on the Neural Engine. Skyfall only reads it, and needs its own
+  voice detector but not the ~490 MB Parakeet download.
+- **Addresses and searches:** a link keeps the case of its path, "open report.pdf" is no
+  longer a website, "AT&T" and "C++" are searched for in full, and localhost and IP
+  addresses open. "Type in hello" types "hello". Typed, archive.org is archive.org.
+- **More risky buttons in more languages:** Russian, Polish, Arabic, Hindi, Chinese,
+  Japanese and Korean words, also with invisible characters in them.
+- **Commands that download a script and run it** are never typed, however they are
+  written. Ghostty, WezTerm, Hyper, Tabby and Rio count as terminals, and more chat apps
+  ask before Return sends.
+- **History without what you typed:** it shows "[typed 12 characters]" instead.
 
 ## 0.3.0 — 2026-12-23
 

@@ -14,7 +14,7 @@ import SkyfallVoice
 //
 // RealSession feeds 16 kHz mono chunks through `feeder` from the audio
 // thread and consumes `events` (activity, partials, endpoints, finals).
-// Parakeet keeps the Silero VAD + partial-cadence pipeline; Apple uses
+// Parakeet, Skyfall's own or FluidVoice's, keeps the Silero VAD + partial-cadence pipeline; Apple uses
 // SpeechDetector and DictationTranscriber's streaming results.
 // ---------------------------------------------------------------------------
 
@@ -132,8 +132,8 @@ public final class UnifiedVoiceSession {
     private let eventContinuation: AsyncStream<VoicePipelineEvent>.Continuation
     private var handler: (@MainActor (VoicePipelineEvent) -> Void)?
 
-    // Parakeet state (Sherpa)
-    private var parakeetEngine: VoiceEngine?
+    // Parakeet state (Sherpa, or Core ML for FluidVoice's model)
+    private var parakeetEngine: (any SpeechEngine)?
     private var pendingSpeech = [Float]()
     private var lastPartialMs: Double = 0
     private var lastSpeakingMs: Double = 0
@@ -198,14 +198,16 @@ public final class UnifiedVoiceSession {
         self.silenceMs = silenceMs
         self.partialIntervalMs = partialIntervalMs
         switch kind {
-        case .parakeet:
+        case .parakeet, .fluidVoice:
             guard let modelsRoot else {
                 throw UnifiedVoiceSessionError.parakeetUnavailable("modelsRoot required for Parakeet")
             }
-            let loaded: VoiceEngine
+            let loaded: any SpeechEngine
+            let usesFluidModel = kind == .fluidVoice
             do {
-                loaded = try await Task.detached(priority: .userInitiated) {
-                    try VoiceEngine(modelsRoot: modelsRoot, silenceMs: silenceMs)
+                loaded = try await Task.detached(priority: .userInitiated) { () -> any SpeechEngine in
+                    if usesFluidModel { return try await FluidVoiceEngine(modelsRoot: modelsRoot, silenceMs: silenceMs) }
+                    return try VoiceEngine(modelsRoot: modelsRoot, silenceMs: silenceMs)
                 }.value
             } catch {
                 throw UnifiedVoiceSessionError.parakeetUnavailable("\(error)")
@@ -237,7 +239,7 @@ public final class UnifiedVoiceSession {
     public func flush() async {
         await feeder.drain()
         switch kind {
-        case .parakeet:
+        case .parakeet, .fluidVoice:
             flushParakeet()
             await decodeTail?.value
         case .appleSpeechAnalyzer:
@@ -268,7 +270,7 @@ public final class UnifiedVoiceSession {
         decodeTail = nil
 
         switch kind {
-        case .parakeet:
+        case .parakeet, .fluidVoice:
             parakeetEngine?.segmenter.reset()
         case .appleSpeechAnalyzer:
             consumersTask?.cancel()
@@ -307,7 +309,7 @@ public final class UnifiedVoiceSession {
         defer { feeder.noteProcessed() }
         guard started, item.generation == feeder.currentGeneration else { return }
         switch kind {
-        case .parakeet:
+        case .parakeet, .fluidVoice:
             acceptParakeet(item.samples)
         case .appleSpeechAnalyzer:
             acceptApple(item.samples)
@@ -373,7 +375,7 @@ public final class UnifiedVoiceSession {
         let text: String
         do {
             text = try await Task.detached(priority: .userInitiated) {
-                try engine.recognizer.transcribe(samples)
+                try await engine.transcribe(samples)
             }.value
         } catch {
             return
@@ -394,7 +396,7 @@ public final class UnifiedVoiceSession {
             let text: String
             do {
                 text = try await Task.detached(priority: .userInitiated) {
-                    try engine.recognizer.transcribe(samples)
+                    try await engine.transcribe(samples)
                 }.value
             } catch {
                 return

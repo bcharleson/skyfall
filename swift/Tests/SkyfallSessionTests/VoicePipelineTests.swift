@@ -35,6 +35,20 @@ private let onCI = ProcessInfo.processInfo.environment["CI"] != nil
         #expect(!text.isEmpty)
     }
 
+    /// SKYFALL_VOICE_CLIP=/path/to/speech.wav, on a Mac with FluidVoice's model
+    /// and Skyfall's own voice detector.
+    @Test(
+        "FluidVoice's model replays through the unified voice session",
+        .enabled(if: VoiceEngineKind.hasFluidModel && ProcessInfo.processInfo.environment["SKYFALL_VOICE_CLIP"] != nil)
+    )
+    func fluidReplay() async throws {
+        let clip = try #require(ProcessInfo.processInfo.environment["SKYFALL_VOICE_CLIP"])
+        let driver = RealSession(micEnabled: false, modelsRoot: SkyfallCore.modelRoot(), voiceEngine: .fluidVoice)
+        let text = try await driver.voiceCheck(wav: URL(fileURLWithPath: clip))
+        print("heard: \(text)")
+        #expect(!text.isEmpty)
+    }
+
     @Test(
         "Apple SpeechAnalyzer replay through the unified voice session returns a transcript",
         .disabled(if: onCI, "CI runners do not have the speech assets")

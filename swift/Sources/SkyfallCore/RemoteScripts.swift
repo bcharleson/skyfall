@@ -55,12 +55,50 @@ private let remoteScript: NSRegularExpression = {
 /// True for shell text that downloads a script and runs it.
 func runsDownloadedScript(_ text: String) -> Bool {
     let visible = withoutInvisibles(text) ?? text
-    // A shell takes a backslash and the line break after it out, even inside a
-    // word. Not in a comment, though, and not before a carriage return: there
-    // the next line is a command of its own.
     let spliced = visible.replacingOccurrences(of: #"\\\r?\n"#, with: "", options: .regularExpression)
+    guard spliced != visible else { return readsAsRemoteScript(visible) }
     let separate = visible.replacingOccurrences(of: #"\\\r?\n"#, with: "\n", options: .regularExpression)
-    return (spliced == visible ? [visible] : [spliced, separate]).contains(where: readsAsRemoteScript)
+    // The first is what a shell reads. The others are for text in which it
+    // takes an apostrophe for a quote.
+    return [withLinesJoined(visible), spliced, separate].contains(where: readsAsRemoteScript)
+}
+
+/// Lines joined as a shell joins them: a backslash and the line break after it
+/// go, even inside a word. In a comment, in single quotes and before a carriage
+/// return they do not, and the next line is a command of its own.
+private func withLinesJoined(_ text: String) -> String {
+    let scalars = Array(text.unicodeScalars)
+    var result = String.UnicodeScalarView()
+    var quote: Unicode.Scalar?
+    var inComment = false
+    var startsWord = true
+    var index = 0
+    while index < scalars.count {
+        let scalar = scalars[index]
+        let next = index + 1 < scalars.count ? scalars[index + 1] : nil
+        index += 1
+        if scalar == "\n" { inComment = false }
+        if !inComment, scalar == "\\", quote != "'", let next {
+            index += 1
+            if next == "\n" { continue }
+            result.append(scalar)
+            result.append(next)
+            startsWord = false
+            continue
+        }
+        if !inComment {
+            if let open = quote {
+                if scalar == open { quote = nil }
+            } else if scalar == "'" || scalar == "\"" {
+                quote = scalar
+            } else if scalar == "#", startsWord {
+                inComment = true
+            }
+        }
+        result.append(scalar)
+        startsWord = quote == nil && " \t\r\n;&|()".unicodeScalars.contains(scalar)
+    }
+    return String(result)
 }
 
 private func readsAsRemoteScript(_ text: String) -> Bool {

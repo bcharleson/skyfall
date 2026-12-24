@@ -35,8 +35,24 @@ public func withoutTypedText(_ line: String, typed: [String]) -> String {
 /// A request as the history shows it. What a search looks for stays: the
 /// address of its results has it too. What the request says to type never does.
 public func requestForHistory(_ request: String, typed: [String]) -> String {
-    let query = isSearchRequest(request) ? typingPayload(request).map(searchQuery) : nil
-    return withoutTypedText(request, typed: typed.filter { $0 != query } + requestedTexts(request))
+    let queries = searchedFor(request)
+    return withoutTypedText(request, typed: typed.filter { !queries.contains($0) } + requestedTexts(request))
+}
+
+/// What a search request looks for: all of it, or its part before another
+/// step or place. Nothing after that counts: 'search for shoes, then put "My
+/// PIN" there' looks for shoes.
+private func searchedFor(_ request: String) -> Set<String> {
+    guard isSearchRequest(request),
+        let verb = request.range(of: #"^\s*(?:search for|look up)\s"#, options: [.regularExpression, .caseInsensitive])
+    else { return [] }
+    let all = String(request[verb.upperBound...])
+    let end = all.range(of: #"[,.;]|\s(?:and|then|in|into|on)\s"#, options: [.regularExpression, .caseInsensitive])
+    let quotes = CharacterSet(charactersIn: "\"\u{201C}\u{201D}").union(.whitespaces)
+    return Set([all, String(all[..<(end?.lowerBound ?? all.endIndex)])].flatMap { text in
+        let bare = text.trimmingCharacters(in: quotes)
+        return [bare, searchQuery(bare)]
+    })
 }
 
 /// What a request says to type: "type hello and press return". Not what to

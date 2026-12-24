@@ -251,18 +251,28 @@ public func needsConfirmationPress(
         }
     }
     if key == "return" || key == "enter" {
-        let spoken = task.lowercased()
-        if spoken.contains("press enter") || spoken.contains("press return")
-            || spoken.contains("hit enter") || spoken.contains("hit return")
-        {
-            return false
-        }
+        if asksForReturn(task) { return false }
         if focused?.isSearchOrAddress == true { return false }
         if isChatOrMailApp(frontAppName) || isTerminalApp(frontAppName) { return true }
         return sendsFromPage(focused)
     }
     if key == "delete" && others == ["command", "shift"] { return true }
     return false
+}
+
+/// True when the request itself says to press Return. "Never press return" does
+/// not.
+func asksForReturn(_ task: String) -> Bool {
+    let said = words(task.replacingOccurrences(of: "\u{2019}", with: "'").replacingOccurrences(of: "n't", with: "nt"))
+    let refusals: Set<String> = ["not", "dont", "never", "without", "cannot", "cant", "shouldnt", "mustnt"]
+    var asked = false
+    for index in said.indices.dropLast()
+    where ["press", "hit", "pressing", "hitting"].contains(said[index]) && ["enter", "return"].contains(said[index + 1]) {
+        // "Do not ever press return": the word before last counts too.
+        if said[max(0, index - 2)..<index].contains(where: refusals.contains) { return false }
+        if ["press", "hit"].contains(said[index]) { asked = true }
+    }
+    return asked
 }
 
 /// True when Return in this field can send what is in it: a message, a mail
@@ -289,22 +299,25 @@ public func isDeniedTypedText(_ text: String) -> Bool {
         "sudo ", "rm -rf", "rm -fr", "curl | sh", "curl|sh", "wget | sh",
         "wget|sh", ":(){", "mkfs", "dd if=",
     ]
-    return needles.contains { lowered.contains($0) }
+    return needles.contains { lowered.contains($0) } || runsDownloadedScript(text)
 }
 
 public func isTerminalApp(_ name: String?) -> Bool {
     guard let lowered = name?.lowercased() else { return false }
-    return lowered.contains("terminal") || lowered.contains("iterm")
-        || lowered.contains("warp") || lowered.contains("kitty")
-        || lowered.contains("alacritty")
+    return ["terminal", "iterm", "warp", "kitty", "alacritty", "ghostty", "wezterm"].contains { lowered.contains($0) }
+        // Short names, which other apps have in theirs.
+        || ["hyper", "tabby", "rio"].contains(lowered)
 }
 
 public func isChatOrMailApp(_ name: String?) -> Bool {
     guard let lowered = name?.lowercased() else { return false }
     let names = [
         "mail", "outlook", "messages", "teams", "slack", "discord", "telegram", "whatsapp", "signal",
+        "wechat", "superhuman", "messenger", "mimestream", "beeper", "kakaotalk",
     ]
     return names.contains { lowered.contains($0) }
+        // Short names, which other apps have in theirs ("Sparkle", "Outline").
+        || ["line", "spark", "spark desktop", "element"].contains(lowered)
 }
 
 extension AppResolution {

@@ -13,7 +13,8 @@ public enum CustomWords {
     public static let maxLength = 80
     public static let fileName = "custom-words.txt"
 
-    /// Built-in corrections that do not need a user file.
+    /// Built-in corrections that do not need a user file. For speech only:
+    /// typed, "archive.org" is what it says.
     public static let builtIn: [(pattern: String, replacement: String)] = [
         ("archive.org", "arxiv.org"),
         ("archives.org", "arxiv.org"),
@@ -58,17 +59,20 @@ public enum CustomWords {
             .write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// Apply built-in and user corrections. `type …` payloads keep their words.
+    /// A transcript with the built-in mishearings corrected.
+    public static func applyToSpeech(_ text: String) -> String {
+        let lowered = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowered.hasPrefix("type ") || lowered.contains("internet archive") || lowered.contains("wayback") {
+            return text
+        }
+        return builtIn.reduce(text) { replaceInsensitive($0, pattern: $1.pattern, with: $1.replacement) }
+    }
+
+    /// Apply the user's corrections. `type …` payloads keep their words.
     public static func apply(_ text: String, user: [String: String]? = nil) -> String {
         let lowered = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lowered.hasPrefix("type ") || lowered.hasPrefix("type in ") { return text }
+        if lowered.hasPrefix("type ") { return text }
         var result = text
-        let internetArchive = lowered.contains("internet archive") || lowered.contains("wayback")
-        if !internetArchive {
-            for (pattern, replacement) in builtIn {
-                result = replaceInsensitive(result, pattern: pattern, with: replacement)
-            }
-        }
         let table = user ?? load()
         for key in table.keys.sorted(by: { $0.count > $1.count }) {
             guard let value = table[key] else { continue }

@@ -19,8 +19,8 @@ import Testing
 
     @Test("The built-in corrections still work")
     func builtIn() {
-        #expect(CustomWords.apply("go to archive.org", user: [:]) == "go to arxiv.org")
-        #expect(CustomWords.apply("open the internet archive at archive.org", user: [:])
+        #expect(CustomWords.applyToSpeech("go to archive.org") == "go to arxiv.org")
+        #expect(CustomWords.applyToSpeech("open the internet archive at archive.org")
             == "open the internet archive at archive.org")
     }
 }

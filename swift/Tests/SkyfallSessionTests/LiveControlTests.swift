@@ -1161,6 +1161,19 @@ final class LiveHarness: @unchecked Sendable {
         #expect(rows.allSatisfy { $0.confirmed == nil })
     }
 
+    @Test("The history has the length of a typed text, never the text")
+    func typedTextIsNotLogged() async throws {
+        let harness = try makeFixtureHarness()
+        harness.enableLive()
+        harness.driver.submitRequest("type Swordfish")
+        try await harness.collector.waitUntil { $0.lastResponse() != nil }
+        let rows = harness.log.entries()
+        #expect(!rows.isEmpty)
+        let written = try String(contentsOf: harness.log.logURL, encoding: .utf8)
+        #expect(!written.localizedCaseInsensitiveContains("swordfish"), "\(written)")
+        #expect(written.contains("[typed 9 characters]"))
+    }
+
     @Test("Opening an app skips unnecessary screen verification")
     func openSkipsScreenVerification() async throws {
         let (url, elements) = try finderTree()

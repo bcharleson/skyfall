@@ -74,8 +74,10 @@ struct CustomWordsTests {
         let table = CustomWords.parse("open male = open mail\n# comment\n")
         #expect(table["open male"] == "open mail")
         #expect(CustomWords.apply("open male", user: table) == "open mail")
-        #expect(CustomWords.apply("type archive.org", user: [:]) == "type archive.org")
-        #expect(CustomWords.apply("open archive.org", user: [:]).contains("arxiv.org"))
+        #expect(CustomWords.applyToSpeech("type archive.org") == "type archive.org")
+        #expect(CustomWords.applyToSpeech("open archive.org") == "open arxiv.org")
+        // Typed, it is what it says.
+        #expect(CustomWords.apply("open archive.org", user: [:]) == "open archive.org")
     }
 }
 

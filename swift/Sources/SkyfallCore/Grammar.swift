@@ -355,7 +355,8 @@ private func parseCommand(_ lowered: String, original: String) -> Command? {
     // Type: the text after "type " keeps its original case. A field mention
     // ("type in the address bar") carries no payload: fall through to the
     // router, which focuses the field instead of inventing text.
-    for prefix in ["type ", "type in "] {
+    // The longer one first: "type in hello" types "hello".
+    for prefix in ["type in ", "type "] {
         if lowered.hasPrefix(prefix) {
             let offset = original.index(original.startIndex, offsetBy: prefix.count)
             let rest = String(original[offset...]).trimmingCharacters(in: .whitespaces)

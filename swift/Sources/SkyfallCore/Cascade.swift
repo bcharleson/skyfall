@@ -696,7 +696,9 @@ let IRREVERSIBLE = [
 ]
 
 /// Word-boundary, case-insensitive phrase containment (punctuation is space).
+/// Characters nobody sees do not hide a word: "Se\u{200B}nd" is "Send".
 public func containsPhrase(haystack: String, needle: String) -> Bool {
+    if let visible = withoutInvisibles(haystack), containsPhrase(haystack: visible, needle: needle) { return true }
     let normalized = String(haystack.lowercased().map { character -> Character in
         character.isLetter || character.isNumber ? character : " "
     })

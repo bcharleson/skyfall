@@ -32,6 +32,18 @@ import Testing
     ])
     func otherLanguages(label: String) { #expect(asks(control(label))) }
 
+    @Test("And in languages with other scripts", arguments: [
+        "Отправить", "Удалить", "Usuń", "Kup teraz", "Zapłać", "إرسال", "حذف", "भेजें", "हटाएं", "发送", "删除帐户", "購買",
+        "送信する", "削除", "보내기", "삭제하기",
+    ])
+    func otherScripts(label: String) { #expect(asks(control(label))) }
+
+    @Test("Characters nobody sees hide nothing", arguments: ["Se\u{200B}nd", "De\u{AD}lete", "Dep\u{2060}loy", "Send\u{200B}now"])
+    func invisible(label: String) { #expect(asks(control(label))) }
+
+    @Test("Harmless names in other scripts", arguments: ["Отмена", "Перевести", "Anuluj", "إلغاء", "रद्द करें", "取消", "キャンセル", "내보내기", "게시판"])
+    func harmlessScripts(label: String) { #expect(!asks(control(label))) }
+
     @Test("Names that only sound like it do not", arguments: [
         "Merge Cells", "Block Quote", "Bookmarks", "Book Club", "Deployments", "Subscriptions", "Cancel",
         "Clear Formatting", "Restarting your Mac", "Check Spelling", "Reply All", "Share", "Archive", "Wissen", "Abbrechen",

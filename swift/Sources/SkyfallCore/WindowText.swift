@@ -161,13 +161,21 @@ public func isOffLimitsForAgents(name: String?, bundleId: String?) -> Bool {
             .contains(name)
 }
 
-/// Password managers: nothing in them is read for an agent.
+/// Password managers: nothing in them is read for an agent. The bundle ids are
+/// from Freefall (see THIRD_PARTY_NOTICES.md); they find a renamed app too.
 public func keepsSecrets(name: String?, bundleId: String?) -> Bool {
     let id = bundleId?.lowercased() ?? "", name = name?.lowercased() ?? ""
-    return ["com.apple.passwords", "com.apple.keychainaccess"].contains(id)
-        || ["1password", "bitwarden", "keychain", "passwords", "lastpass", "dashlane", "keepass", "enpass"]
-            .contains { name.contains($0) }
+    return passwordManagerIds.contains(id)
+        || ["1password", "bitwarden", "keychain", "passwords", "lastpass", "dashlane", "keepass", "enpass",
+            "proton pass", "protonpass"].contains { name.contains($0) }
 }
+
+private let passwordManagerIds: Set<String> = [
+    "com.apple.passwords", "com.apple.keychainaccess", "com.1password.1password", "com.agilebits.onepassword7",
+    "com.agilebits.onepassword-osx", "com.bitwarden.desktop", "org.keepassxc.keepassxc",
+    "com.dashlane.dashlanephonefinal", "com.dashlane.dashlane", "com.lastpass.lastpass",
+    "me.proton.pass.electron", "ch.protonmail.pass",
+]
 
 /// What only holds other controls: its name says little, and it does nothing.
 private let containerRoles: Set<String> = [

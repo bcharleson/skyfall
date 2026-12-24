@@ -122,8 +122,22 @@ final class ActiveRequest: @unchecked Sendable {
     /// What is to be done: the request's text, or for an answer the request
     /// that led to the question.
     var goal: String { choice?.request ?? info.text }
-    /// The history says who asked.
-    var loggedText: String { agent.map { "\($0.client): \(info.text)" } ?? info.text }
+    /// What was typed for this request so far.
+    var typedTexts: [String] = []
+    /// The request as the history shows it: who asked, and not what was typed.
+    var loggedText: String {
+        let texts = withLock { active in
+            active.typedTexts + active.plan.compactMap { action -> String? in
+                if case .type(let text, _) = action { return text }
+                return nil
+            }
+        }
+        // An agent's title shows the start of a long text.
+        let shown = texts + texts.filter { $0.count > 60 }.map { String($0.prefix(60)) }
+        let text = isSearchRequest(info.text)
+            ? info.text : withoutTypedText(info.text, typed: shown + requestedTexts(info.text))
+        return agent.map { "\($0.client): \(text)" } ?? text
+    }
 
     init(info: RequestInfo, previewOnly: Bool = false, choice: PendingChoice? = nil, agent: AgentTask? = nil) {
         self.info = info
@@ -1398,9 +1412,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The request in what was said: without the fillers before it and
     /// without what the speaker took back.
     private static func settledRequest(_ spoken: String) -> String {
-        SkyfallCore.withoutCorrectedPart(
+        CustomWords.applyToSpeech(SkyfallCore.withoutCorrectedPart(
             RequestGate.stripPreamble(SkyfallCore.leadingCorrection(spoken) ?? spoken)
-        )
+        ))
     }
 
     /// Begin one background cascade when the partial is stable. A later
@@ -1687,7 +1701,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // one ends and the new one starts, with its own confirmation.
         if withLock({ request != nil }), display != SkyfallCore.PASSWORD_REDACTION,
             let rest = SkyfallCore.leadingCorrection(trimmed) {
-            let wanted = SkyfallCore.withoutCorrectedPart(rest)
+            let wanted = CustomWords.applyToSpeech(SkyfallCore.withoutCorrectedPart(rest))
             if isCompleteRequest(wanted), !RequestGate.isStop(wanted), !RequestGate.isFragment(wanted) {
                 replaceRequest(wanted)
                 return
@@ -4003,10 +4017,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .click(let element, _, _): target = element.label
         case .clickPoint(_, _, let name): target = name
         case .type(let text, let into):
+            active.withLock { $0.typedTexts.append(text) }
             if into?.role == "AXSecureTextField" || SkyfallCore.focusedFieldIsSecure() {
                 target = SkyfallCore.PASSWORD_REDACTION
             } else {
-                target = into?.label ?? text
+                target = into?.label
             }
         case .scroll(_, _, let at): target = at?.label
         case .drag(_, let element): target = element.label
@@ -4023,6 +4038,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 || (target == SkyfallCore.PASSWORD_REDACTION)
         {
             loggedAction = "type \(SkyfallCore.PASSWORD_REDACTION)"
+        } else if case .type(let text, _) = action {
+            loggedAction = "type \(typedPlaceholder(text))"
         } else {
             loggedAction = action.description
         }

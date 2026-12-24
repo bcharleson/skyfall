@@ -54,14 +54,20 @@ private let remoteScript: NSRegularExpression = {
 
 /// True for shell text that downloads a script and runs it.
 func runsDownloadedScript(_ text: String) -> Bool {
-    let visible = (withoutInvisibles(text) ?? text)
-        // A shell takes a backslash and the line break after it out, even
-        // inside a word.
-        .replacingOccurrences(of: #"\\\r?\n"#, with: "", options: .regularExpression)
+    let visible = withoutInvisibles(text) ?? text
+    // A shell takes a backslash and the line break after it out, even inside a
+    // word. Not in a comment, though, and not before a carriage return: there
+    // the next line is a command of its own.
+    let spliced = visible.replacingOccurrences(of: #"\\\r?\n"#, with: "", options: .regularExpression)
+    let separate = visible.replacingOccurrences(of: #"\\\r?\n"#, with: "\n", options: .regularExpression)
+    return (spliced == visible ? [visible] : [spliced, separate]).contains(where: readsAsRemoteScript)
+}
+
+private func readsAsRemoteScript(_ text: String) -> Bool {
     // Most text: nothing to look at.
-    let bare = visible.filter { !"'\"\\".contains($0) }
+    let bare = text.filter { !"'\"\\".contains($0) }
     guard ["curl", "wget"].contains(where: { bare.range(of: $0, options: .caseInsensitive) != nil }) else { return false }
-    let joined = visible
+    let joined = text
         // A command goes on after a pipe at the end of a line.
         .replacingOccurrences(of: #"(?<=\S[ \t]?)\|[ \t]*\r?\n(?!\s*\|)"#, with: "| ", options: .regularExpression)
         .replacingOccurrences(of: #"\$\{?IFS\}?"#, with: " ", options: .regularExpression)

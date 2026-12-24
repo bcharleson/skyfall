@@ -134,9 +134,7 @@ final class ActiveRequest: @unchecked Sendable {
         }
         // An agent's title shows the start of a long text.
         let shown = texts + texts.filter { $0.count > 60 }.map { String($0.prefix(60)) }
-        // What a search looks for stays: the address of its results has it too.
-        let query = isSearchRequest(info.text) ? typingPayload(info.text).map(searchQuery) : nil
-        let text = withoutTypedText(info.text, typed: (shown + requestedTexts(info.text)).filter { $0 != query })
+        let text = requestForHistory(info.text, typed: shown)
         return agent.map { "\($0.client): \(text)" } ?? text
     }
 

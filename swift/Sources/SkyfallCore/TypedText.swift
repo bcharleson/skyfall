@@ -32,6 +32,13 @@ public func withoutTypedText(_ line: String, typed: [String]) -> String {
     return result
 }
 
+/// A request as the history shows it. What a search looks for stays: the
+/// address of its results has it too. What the request says to type never does.
+public func requestForHistory(_ request: String, typed: [String]) -> String {
+    let query = isSearchRequest(request) ? typingPayload(request).map(searchQuery) : nil
+    return withoutTypedText(request, typed: typed.filter { $0 != query } + requestedTexts(request))
+}
+
 /// What a request says to type: "type hello and press return". Not what to
 /// search for: that is in the address of the results anyway.
 public func requestedTexts(_ request: String) -> [String] {

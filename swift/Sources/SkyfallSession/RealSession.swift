@@ -16,13 +16,14 @@ import SkyfallVoice
 // steps. Nothing is injected in an app nobody allowed (see ActingPolicy).
 // ---------------------------------------------------------------------------
 
-/// One in-flight request's mutable state (request pipeline + live plan).
-/// "There are 28 controls called X": what the answer goes on with.
+/// The request to resume when the person chooses a control.
 struct PendingChoice: Sendable {
     let label: String
     let request: String
     /// The steps already done when the question came up.
     let history: [String]
+    /// A yes/no question proposes one control. For twins the answer names it.
+    var proposed: Element?
 }
 
 private final class AgentBox: @unchecked Sendable {
@@ -91,8 +92,12 @@ final class ActiveRequest: @unchecked Sendable {
     /// the next step from the original request.
     var screenFollowUp = false
     var performedSummaries: [String] = []
-    /// What the user did while the plan was paused, worded like the history.
-    var userSteps: [String] = []
+    /// What the user clicked while the plan was paused, and in which process.
+    var userClicks: [(name: String, pid: Int32)] = []
+    /// The person clicked something during an agent's step. The agent hears
+    /// that, and never what it was: it may be in an app the agent must not
+    /// know of.
+    var personClicked = false
     var lastActionSignature: String?
     var lastAction: PlannedAction?
     /// Whether the screen reacted to the last step; nil when not checked.
@@ -113,7 +118,7 @@ final class ActiveRequest: @unchecked Sendable {
     /// A preview-only request (the onboarding practice request) shows the
     /// proposed action and completes without executing it, whatever the acting policy.
     let previewOnly: Bool
-    /// The question this request answers by naming one of several controls.
+    /// The question this request answers by choosing a control.
     let choice: PendingChoice?
     /// Where the mouse was when this was asked; nil when it does not matter.
     var pointer: CGPoint?
@@ -349,7 +354,7 @@ private func livePerformedSummary(_ action: PlannedAction) -> String {
     case .clickPoint(_, _, let target): return "click \(target)"
     case .press(let combo): return "press \(combo.display)"
     case .type(let text, let into):
-        if let into { return "type \"\(text)\" into \(into.label)" }
+        if let into { return "type \(isSecret(into) ? "a password" : "\"\(text)\"") into \(into.label)" }
         return "type \"\(text)\""
     case .scroll(let direction, let amount, _):
         return "scroll \(direction.rawValue) \(amount)"
@@ -379,8 +384,9 @@ private func actionSummary(_ action: PlannedAction) -> String {
     case .openURL(let url, _): return "Proposed: open \(url)"
     case .point(_, _, _, let target): return "Proposed: point at \(target)"
     case .highlight(let text, _, _, _, _): return "Proposed: highlight \(text)"
-    case .answer(let text):
-        return "Answer: \(text.split(separator: "\n").first.map(String.init) ?? text)"
+    case .answer:
+        // The card owns the answer. Its first line can be an entire paragraph.
+        return "Answering…"
     case .decline(let reason): return "Declined: \(reason)"
     case .ask(let question): return question
     }
@@ -400,6 +406,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// choosing one, instead of the live menus.
     public var menuCommandsProvider: ((pid_t) -> [Element])?
     public var menuChooser: ((Element) -> Bool)?
+    /// Tests: pressing an element through Accessibility, and whether it is
+    /// part of a web page, instead of asking the app.
+    public var elementPresser: ((Element) -> Bool)?
+    public var webAreaProvider: ((Element) -> Bool)?
     /// A screen image for the vision stage instead of a live capture.
     public var visionImageOverride: URL?
     /// Round 10 phase 3: the AXObserver-backed tree freshness cache.
@@ -446,8 +456,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public var liveFrontAppProvider: (@Sendable () -> (pid: Int32, name: String)?)?
     /// Tests: deterministic app launching for `open` actions.
     public var liveAppOpener: (@Sendable (AppRef) async -> LiveOpenedApp)?
-    /// Tests/bench: opens a URL instead of the user's browser.
-    public var liveURLOpener: (@Sendable (URL) -> Bool)?
+    /// Tests/bench: opens a URL instead of the user's browser. The app is the
+    /// browser the request named, if any.
+    public var liveURLOpener: (@Sendable (URL, AppRef?) -> Bool)?
     /// Tests/bench: the focused field of the injected screen.
     public var focusedFieldProvider: (@Sendable () -> FocusedField?)?
     /// Tests: whether macOS shows a password or permission prompt.
@@ -469,10 +480,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Tests: fixed target chip instead of reading the frontmost app.
     public var targetOverride: TargetInfo?
     /// Tests: the request before this one, instead of the recorded decision.
-    /// Names the app that covers a point (tests).
-    public var coveringAppProvider: (@Sendable (CGPoint) -> String?)?
-    /// Names the control the user clicked (tests).
-    public var clickedControlProvider: (@Sendable (CGPoint) -> String?)?
+    /// The app that covers a point, and its process (tests).
+    public var coveringAppProvider: (@Sendable (CGPoint) -> (name: String, pid: Int32)?)?
+    /// The control on top of the one to draw in, and its process (tests).
+    public var controlOverProvider: (@Sendable (CGPoint) -> (name: String, pid: Int32)?)?
+    /// The control the user clicked, and its process (tests).
+    public var clickedControlProvider: (@Sendable (CGPoint) -> (name: String, pid: Int32)?)?
     /// Whether "this" may mean the control under the mouse.
     public var pointing: PointingSettings {
         get { withLock { pointingValue } }
@@ -555,6 +568,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Typed while another request ran; starts as soon as that one has ended.
     private var nextRequest: String?
     private var replyEcho = ReplyEcho()
+    /// Whether the microphone can hear the replies (tests say so themselves).
+    var playsAloud: () -> Bool = AudioOutputs.playAloud
     /// Until then speech needs no wake phrase.
     private var awakeUntilMs: Double = 0
     private var questionAskedMs: Double = 0
@@ -591,6 +606,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// plan; only deliberate movement past the threshold counts.
     private var takeoverAnchor: CGPoint?
     private var undoState: (offer: UndoOffer, appName: String?, requestText: String)?
+    private lazy var screenWords = ScreenWords(
+        mayRead: { [weak self] in self?.mayReadScreenWords() ?? false },
+        read: { [weak self] in await self?.readScreenWords() },
+        changed: { [weak self] in self?.sendScreenWords() }
+    )
     private lazy var defaultScreenProbe = TreeFreshnessProbe(treeFreshness)
 
     /// End-to-end time from request submission to the proposed action.
@@ -637,9 +657,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// The question of a pending yes/no `ask`: the next yes/no final is its
     /// answer, not a new request.
     private var pendingAsk: String?
-    /// The element a pending "Did you mean <label>?" ask proposes: "yes"
-    /// clicks it. Nil for asks with nothing concrete to accept.
-    private var pendingAskLabel: String?
+    /// Only an explicit yes accepts the proposed control.
+    private var pendingProposal: PendingChoice?
     /// Set when the pending ask is about controls with the same name.
     private var pendingChoice: PendingChoice?
     /// The target chip last sent: a thumbnail capture that lands late must not
@@ -687,6 +706,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         self.actionLog = actionLog
         self.policyValue = liveSettings.policy
         self.voiceEngineKind = voiceEngine ?? VoiceSettings().engine
+        // Made here: it is used from several threads, and lazy is not safe there.
+        _ = screenWords
     }
 
     /// What this session does with an action it found.
@@ -731,18 +752,26 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// Stop and mark the owner together, even if only its audio is left.
+    private func requestStopLocked() -> ActiveRequest? {
+        send(.replyStopRequested)
+        request?.cancelled.set()
+        return request
+    }
+
     public func cancelCurrentRequest() {
         let running = withLock { () -> ActiveRequest? in
             nextRequest = nil
-            return request
+            return requestStopLocked()
         }
         if let running { stop(running) }
     }
 
     public func setActingPolicy(_ policy: ActingPolicy) {
-        withLock {
+        let stopping = withLock {
             policyValue = policy
             liveSettings.policy = policy
+            return policy == .showOnly ? requestStopLocked() : nil
         }
         switch policy {
         case .always, .neverAsk:
@@ -763,9 +792,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             let released = withLock { liveInputStorage?.releaseAllHeld() }?.count ?? 0
             if released > 0 { vadDebugLog("show only: released \(released) held input(s)") }
-            if let active = withLock({ request }) {
+            if let active = stopping {
                 active.withLock {
-                    $0.cancelled.set()
                     $0.executionGeneration += 1
                     $0.executing = false
                     $0.paused = false
@@ -797,13 +825,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func stop(_ active: ActiveRequest) {
         guard canAct else {
             vadDebugLog("cancel: \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
-            active.cancelled.set()
-            send(.state(.stopping))
+            withLock {
+                if request === active { send(.state(.stopping)) }
+            }
             return
         }
         let released = withLock { liveInputStorage?.releaseAllHeld() }?.count ?? 0
         active.withLock {
-            $0.cancelled.set()
             $0.executionGeneration += 1
             $0.executing = false
             $0.pendingConfirm = false
@@ -811,19 +839,22 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.confirmationTask?.cancel()
             $0.confirmationTask = nil
         }
-        withLock { sealTimelineLocked(reason: "global-stop", force: true) }
-        send(.statusText(released > 0 ? "Stopped — released \(released) held input(s)" : "Stopped"))
+        let message = released > 0 ? "Stopped — released \(released) held input(s)" : "Stopped"
         actionLog.record(ActionLogEntry(
             request: active.loggedText, action: "Stop", target: nil,
             app: active.withLock { $0.expectedAppName },
             result: released > 0 ? "stopped (released \(released) held input)" : "stopped"
         ))
-        finish(active, .cancelled)
+        withLock {
+            if request === active { send(.statusText(message)) }
+        }
+        finish(active, .cancelled, seal: "global-stop")
     }
 
     public func setVoiceActivation(_ activation: VoiceActivation) {
         voiceSettings.activation = activation
         withLock { holdToTalkPressed = false }
+        send(.holdingToTalk(false))
         if activation == .holdToTalk {
             send(.statusText("Hold ⌥Space to talk"))
         }
@@ -863,6 +894,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         withLock { awakeUntilMs = until }
         send(.awaitsPhrase(voiceSettings.activation == .wakePhrase && duration <= 0))
         guard duration > 0 else { return }
+        screenWords.refresh()
         Task.detached { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000))
             guard let self, withLock({ self.awakeUntilMs }) == until else { return }
@@ -872,16 +904,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// The voice reads `text` aloud from now on.
     public func replyStarted(_ text: String) {
-        withLock { replyEcho.started(text, atMs: uptimeMs()) }
+        let aloud = playsAloud()
+        withLock { replyEcho.started(text, atMs: uptimeMs(), aloud: aloud) }
     }
 
     public func replyEnded() {
         withLock { replyEcho.ended(atMs: uptimeMs()) }
     }
 
-    /// "Speak replies" was switched: the microphone has to start again, with
-    /// or without taking the Mac's own sound out.
-    public func speakRepliesChanged() { inputDeviceChanged() }
+    /// `VoiceSettings.cancelsEcho` changed: the microphone has to start again,
+    /// with or without taking the Mac's own sound out.
+    public func echoCancellationChanged() { inputDeviceChanged() }
 
     public func setHoldToTalkPressed(_ pressed: Bool) {
         guard voiceSettings.holdToTalk else { return }
@@ -891,6 +924,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return was != pressed
         }
         guard changed else { return }
+        send(.holdingToTalk(pressed))
         if pressed {
             send(.statusText("Listening…"))
             prefetchTree()
@@ -1031,9 +1065,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.confirmationGeneration += 1
                 $0.executionGeneration += 1
             }
-            withLock { sealTimelineLocked(reason: "shown-only", force: true) }
-            send(.shownOnly)
-            finish(active, .completed)
+            finish(active, .completed, seal: "shown-only", events: [.replyStopRequested, .shownOnly])
             return true
         }
         guard hasHardwareProof(active) else { return false }
@@ -1196,13 +1228,12 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     private func startMic() async {
         let proceed = withLock { () -> Bool in
-            if micStarting || mic != nil { return false }
+            if !micEnabled || micStarting || mic != nil { return false }
             micStarting = true
             audioEnded = false
             return true
         }
         guard proceed else { return }
-        defer { withLock { micStarting = false } }
 
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
         switch status {
@@ -1211,49 +1242,104 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .notDetermined:
             // Ask in the background: a prompt nobody answers (headless run)
             // must not block session start; the mic stays muted until it is.
+            withLock { micStarting = false }
             Task.detached(priority: .userInitiated) { [weak self] in
                 guard let self else { return }
                 let granted = await AVCaptureDevice.requestAccess(for: .audio)
-                if granted { await self.beginListening() }
+                if granted { await self.startMic() }
             }
             send(.state(.micMuted))
         default:
             // Denied or restricted: the waveform shows a muted state.
+            withLock { micStarting = false }
             send(.state(.micMuted))
         }
     }
 
+    /// Ends the start that `startMic` began: `micStarting` is cleared together
+    /// with the outcome, so a change made meanwhile is either seen here or
+    /// finds the microphone.
     private func beginListening() async {
         // Round 6's stack loads lazily (~0.7 s, ~1.1 GB): on the first mic
         // start, not on session start.
         if await loadVoice() == false {
+            withLock { micStarting = false }
             send(.state(.micMuted))
             return
         }
-        let mic = MicSource(deviceUID: voiceSettings.inputDevice, cancelsEcho: voiceSettings.speakReplies)
-        mic.onChunk = { [weak self] samples, rms in
-            self?.handleMic(samples: samples, rms: rms)
+        while true {
+            // Turned off while the voice model loaded: do not open it at all.
+            let stillWanted = withLock { () -> Bool in
+                if !micEnabled { micStarting = false }
+                return micEnabled
+            }
+            guard stillWanted else { return reportMicOff() }
+
+            let choice = MicChoice(voiceSettings)
+            let mic = MicSource(deviceUID: choice.deviceUID, cancelsEcho: choice.cancelsEcho)
+            mic.onChunk = { [weak self] sound, rms in
+                // It may be turned off while it is still starting.
+                guard let self, withLock({ self.micEnabled }) else { return }
+                handleMic(sound, rms: rms)
+            }
+            mic.onEchoCancellation = { [weak self] missing in
+                self?.send(.echoCancellationMissing(missing))
+            }
+            do {
+                try mic.start()
+            } catch {
+                mic.stop()
+                // Another one chosen meanwhile may work.
+                let reopens = withLock { () -> Bool in
+                    let outcome = choice.outcome(enabled: micEnabled, wanted: MicChoice(voiceSettings))
+                    if outcome != .reopen { micStarting = false }
+                    return outcome == .reopen
+                }
+                if reopens { continue }
+                send(.voiceFailed("microphone failed to start (\(error))"))
+                send(.state(.micMuted))
+                return
+            }
+            // Before "listening", or the bar takes the phrase for said and opens
+            // for a moment.
+            stayAwake(forMs: 0)
+            // It took a moment, and `self.mic` was nil: turning the microphone
+            // off or choosing another one had nothing to stop.
+            let outcome = withLock { () -> MicChoice.Outcome in
+                let outcome = choice.outcome(enabled: micEnabled, wanted: MicChoice(voiceSettings))
+                if outcome != .reopen { micStarting = false }
+                if outcome == .listen {
+                    self.mic = mic
+                    // Under the lock, so that it comes before a later "muted".
+                    send(.state(.listening))
+                }
+                return outcome
+            }
+            switch outcome {
+            case .listen: return watchScreenWords()
+            case .reopen: mic.stop()
+            case .discard:
+                mic.stop()
+                return reportMicOff()
+            }
         }
-        do {
-            try mic.start()
-        } catch {
-            send(.error("microphone failed to start (\(error))"))
-            send(.state(.micMuted))
-            return
-        }
-        withLock { self.mic = mic }
-        send(.state(.listening))
-        stayAwake(forMs: 0)
+    }
+
+    /// The microphone was turned off while it was starting.
+    private func reportMicOff() {
+        send(.inputLevel(0))
+        // Under the lock, so that it comes before a later "listening".
+        withLock { if request == nil, !micEnabled { send(.state(.micMuted)) } }
     }
 
     /// Load the voice session once; false when the assets are missing.
     private func loadVoice() async -> Bool {
         if withLock({ voiceSession != nil }) { return true }
-        send(.statusText(voiceEngineKind == .appleSpeechAnalyzer ? "Starting Apple speech…" : "Loading voice model…"))
+        send(.voiceStarting(voiceEngineKind == .appleSpeechAnalyzer ? "Starting Apple speech…" : "Loading voice model…"))
         do {
             try await startVoiceSession()
         } catch {
-            send(.error(voiceLoadError(error)))
+            send(.voiceFailed(voiceLoadError(error)))
             return false
         }
         // Round 11, section D: listening has started - load the language
@@ -1268,6 +1354,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return "voice stack unavailable (sherpa-onnx dylib, Parakeet model or Silero VAD missing)"
         case .fluidVoice:
             return "FluidVoice\u{2019}s speech model could not be loaded (\(error))"
+        case .qwen3ASR:
+            return "voice stack unavailable (sherpa-onnx dylib, Qwen3-ASR model or Silero VAD missing)"
         case .appleSpeechAnalyzer:
             return "Apple speech unavailable (\(error))"
         }
@@ -1319,8 +1407,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 timeline?.noteSegment(startSample: start, endSample: end)
                 if let timeline { timeline.noteEndpoint(at: timeline.mark(now)) }
             }
-        case .final(let text, let decodeMs, let startedAt):
-            processDecodedFinal(text, decodeMs: decodeMs, started: startedAt)
+        case .final(let text, let decodeMs, let startedAt, let spoken):
+            processDecodedFinal(text, decodeMs: decodeMs, started: startedAt, spoken: spoken)
         }
     }
 
@@ -1331,7 +1419,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     /// The audio thread's view of the mic: level for the waveform, samples
     /// handed to the @MainActor voice session.
-    private func handleMic(samples: [Float], rms: Double) {
+    private func handleMic(_ sound: CleanedSound, rms: Double) {
         let now = uptimeMs()
         let holdBlocked = voiceSettings.holdToTalk && !withLock({ holdToTalkPressed })
         let pointer = pointerNow()
@@ -1346,10 +1434,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if timeline == nil {
                 timeline = UtteranceTimeline(sampleOrigin: audioSamplesProcessed)
             }
-            audioSamplesProcessed += samples.count
+            audioSamplesProcessed += sound.voice.count
             return voiceFeeder
         }
-        feeder?.feed(samples)
+        feeder?.feed(sound)
     }
 
     /// Stability detection, the speculation gate and the early endpoint, from
@@ -1406,8 +1494,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if earlyEndpoint { closeEndpointEarly() }
     }
 
-    private func heardWhileReplying(_ text: String) -> ReplyEcho.Heard {
-        withLock { replyEcho.judge(text, speechBeganMs: speechBeganMs ?? uptimeMs()) }
+    private func heardWhileReplying(_ text: String, spoken: ClosedRange<Double>? = nil) -> ReplyEcho.Heard {
+        let now = uptimeMs()
+        return withLock { replyEcho.judge(text, spoken: spoken ?? min(speechBeganMs ?? now, now)...now) }
     }
 
     /// The request in what was said: without the fillers before it and
@@ -1648,7 +1737,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         )
     }
 
-    func processDecodedFinal(_ text: String, decodeMs: Double, started: Double) {
+    func processDecodedFinal(_ text: String, decodeMs: Double, started: Double, spoken: ClosedRange<Double>? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let collecting = withLock { () -> Bool in
@@ -1657,7 +1746,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return true
         }
         if collecting { return }
-        switch heardWhileReplying(trimmed) {
+        switch heardWhileReplying(trimmed, spoken: spoken) {
         case .user: break
         case .echo:
             vadDebugLog("final: own reply heard, dropped")
@@ -1766,7 +1855,58 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             let target = await TargetReader.read(excludePid: self.ownPid)
             let tree = try? self.treeFreshness.liveTree(frontPid: target.pid, excludePid: self.ownPid)
             self.withLock { self.prefetchingTree = false }
-            if let elements = tree?.tree.elements { self.prefill(elements, target: target) }
+            if let elements = tree?.tree.elements {
+                if voiceEngineKind == .appleSpeechAnalyzer { screenWords.note(Self.screenWords(of: elements, in: target)) }
+                self.prefill(elements, target: target)
+            }
+        }
+    }
+
+    // MARK: Names on the screen, for the speech recognizer
+
+    private static func screenWords(of elements: [Element], in target: TargetInfo) -> ScreenWords.Found {
+        ScreenWords.Found(pid: pid_t(target.pid), words: ScreenVocabulary.extract(
+            elements: elements, appName: target.appName, windowTitle: target.location
+        ))
+    }
+
+    /// Follow the front app and window. Only Apple's recognizer takes hints.
+    private func watchScreenWords() {
+        guard voiceEngineKind == .appleSpeechAnalyzer, treeFileOverride == nil, screenProbeOverride == nil else { return }
+        screenWords.start(ownPid: pid_t(ownPid))
+        treeFreshness.onWindowChange = { [weak self] in self?.screenWords.refresh() }
+        screenWords.refresh()
+    }
+
+    /// Whether the screen may be read with nothing said yet: only while what is
+    /// said next would be a request, and not while one is running.
+    private func mayReadScreenWords() -> Bool {
+        guard voiceEngineKind == .appleSpeechAnalyzer, treeFileOverride == nil, screenProbeOverride == nil else { return false }
+        let activation = voiceSettings.activation
+        return withLock {
+            guard micEnabled, mic != nil, request == nil else { return false }
+            switch activation {
+            case .handsFree: return true
+            case .wakePhrase: return awakeUntilMs > uptimeMs()
+            case .holdToTalk: return holdToTalkPressed
+            }
+        }
+    }
+
+    private func readScreenWords() async -> ScreenWords.Found? {
+        let target = await TargetReader.read(excludePid: ownPid)
+        guard target.pid > 0,
+            let tree = try? treeFreshness.liveTree(frontPid: target.pid, excludePid: ownPid)
+        else { return nil }
+        return Self.screenWords(of: tree.tree.elements, in: target)
+    }
+
+    /// Always the latest words: two of these may arrive in either order.
+    private func sendScreenWords() {
+        guard let session = withLock({ voiceSession }) else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            session.updateScreenHints(screenWords.current)
         }
     }
 
@@ -1922,8 +2062,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// clicked. Either way the user hears back.
     @discardableResult
     public func answerQuestion(yes: Bool) -> Bool {
-        let (asked, label, choosing) = withLock { () -> (Bool, String?, Bool) in
-            let state = (pendingAsk != nil && request == nil, pendingAskLabel, pendingChoice != nil)
+        let (asked, proposal, choosing) = withLock { () -> (Bool, PendingChoice?, Bool) in
+            let state = (pendingAsk != nil && request == nil, pendingProposal, pendingChoice != nil)
             // "Yes" names none of the controls: that question stays open.
             if state.0, !(yes && state.2) { clearQuestionLocked() }
             return state
@@ -1931,8 +2071,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         guard asked else { return false }
         if yes, choosing {
             send(.statusText("Say the name next to the one you mean."))
-        } else if yes, let label {
-            submitRequest("click \(label)", asWritten: true)
+        } else if yes, let proposal {
+            submit("click \(proposal.label)", previewOnly: false, asWritten: true, agent: nil, accepting: proposal)
         } else {
             let reply = yes
                 ? "Say the whole request again, for example \u{201C}open Safari\u{201D}."
@@ -1948,28 +2088,36 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     private func clearQuestionLocked() {
         pendingAsk = nil
-        pendingAskLabel = nil
+        pendingProposal = nil
         pendingChoice = nil
     }
 
     /// An ask's question stays pending: the next final may be its answer,
     /// not a new request (round 10b item 1).
-    private func noteQuestion(_ question: String, label: String?, goal: String, history: [String]) {
+    private func noteQuestion(_ question: String, element: Element?, goal: String, history: [String]) {
         withLock {
             questionAskedMs = uptimeMs()
             pendingAsk = question
-            pendingAskLabel = label.flatMap { question.hasPrefix("Did you mean \($0)?") ? $0 : nil }
+            pendingProposal = element.flatMap { control in
+                guard question.hasPrefix("Did you mean \(control.label)?") else { return nil }
+                return PendingChoice(label: control.label, request: goal, history: history, proposed: control)
+            }
             pendingChoice = twinLabel(inQuestion: question).map {
                 PendingChoice(label: $0, request: goal, history: history)
             }
         }
     }
 
-    /// The decision for an answer that names one of several controls.
+    /// Resolve the answer against the current screen before resuming the goal.
     private func decideChoice(_ choice: PendingChoice, answer: String, elements: [Element]) -> Decision {
-        switch twinNamed(answer, label: choice.label, in: elements) {
+        let result = choice.proposed.map { confirmedControl($0, in: elements) }
+            ?? twinNamed(answer, label: choice.label, in: elements)
+        switch result {
         case .chosen(let element):
-            return chosenDecision(element, request: choice.request, goesOn: !choice.history.isEmpty)
+            // "Create a note that says hello" still needs the text after
+            // "yes" accepts New Note, even though it is a single phrase.
+            let goesOn = choice.proposed != nil || !choice.history.isEmpty
+            return chosenDecision(element, request: choice.request, goesOn: goesOn)
         case .unclear(let question):
             return Decision(task: choice.request, stage: .rule, actions: [.ask(question: question)])
         case .gone:
@@ -2033,7 +2181,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     @discardableResult
-    private func submit(_ text: String, previewOnly: Bool, asWritten: Bool, agent: AgentTask?) -> Bool {
+    private func submit(
+        _ text: String, previewOnly: Bool, asWritten: Bool, agent: AgentTask?, accepting: PendingChoice? = nil
+    ) -> Bool {
         let given = agent == nil
             ? SkyfallCore.CustomWords.apply(text.trimmingCharacters(in: .whitespacesAndNewlines)) : text
         let trimmed = asWritten ? given : SkyfallCore.withoutCorrectedPart(given)
@@ -2048,7 +2198,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 info: RequestInfo(id: UUID().uuidString, text: trimmed),
                 previewOnly: previewOnly,
                 // What Skyfall asked, it asked the person.
-                choice: agent == nil && namesChoice(trimmed) ? pendingChoice : nil,
+                choice: accepting ?? (agent == nil && namesChoice(trimmed) ? pendingChoice : nil),
                 agent: agent
             )
             if pointer != nil {
@@ -2071,6 +2221,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             started.noteDecisionStart(at: started.mark(matching?.startedAt ?? uptimeMs()))
             // A new request replaces a pending ask (round 10b item 1).
             self.clearQuestionLocked()
+            agentBox.value = agent
+            send(.state(.acting))
+            send(.requestStarted(id: active.info.id, text: active.info.text))
+            if let agent { send(.requestedBy(agent.client)) }
             self.vadDebugLog("submit: \(trimmed.prefix(40))")
             return (active, candidate)
         }) else {
@@ -2078,10 +2232,6 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return false
         }
 
-        agentBox.value = agent
-        send(.state(.acting))
-        send(.requestStarted(id: active.info.id, text: active.info.text))
-        if let agent { send(.requestedBy(agent.client)) }
         Task.detached(priority: .userInitiated) { [weak self] in
             if let agent {
                 speculative?.task.cancel()
@@ -2109,8 +2259,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
 
     @discardableResult
     func stopAgentTask(_ agent: AgentTask?) -> Bool {
-        guard let running = withLock({ request }), let its = running.agent, agent == nil || its === agent
-        else { return false }
+        guard let running = withLock({ () -> ActiveRequest? in
+            guard let its = request?.agent, agent == nil || its === agent else { return nil }
+            return requestStopLocked()
+        }) else { return false }
         stop(running)
         return true
     }
@@ -2127,7 +2279,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         send(.stepsUpdated(agent.plan.enumerated().map { index, action in
             Step(title: stepTitle(action), status: index == 0 ? .current : .upcoming)
         }))
-        send(.proposedAction(ProposedAction(action: first, p: nil, stage: .rule, needsConfirmation: false)))
+        send(.proposedAction(ProposedAction(action: first, p: nil, stage: .rule, needsConfirmation: false)), for: active)
         send(.statusText(actionSummary(first)))
         if active.cancelled.isSet {
             finish(active, .cancelled)
@@ -2184,10 +2336,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// Why the person should be asked about a step the rules let through; nil
     /// when the model sees nothing in it. It can only add a question. Without
     /// an answer from it the person is asked too: a check that is switched on
-    /// must not be left out without a word. The person's own request (no
-    /// `agent`) goes on instead: the rules have looked at it, and it was them
-    /// who asked.
-    private func doubt(about action: PlannedAction, agent: AgentTask?, appName: String, pid: Int32) async -> String? {
+    /// must not be left out without a word.
+    private func doubt(about action: PlannedAction, agent: AgentTask, appName: String, pid: Int32) async -> String? {
         // What is not asked about needs no look at the window.
         guard agentStepContext(action, app: appName) != nil else { return nil }
         var target = TargetInfo(appName: appName, pid: pid)
@@ -2200,26 +2350,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             items = await readWindow(target)?.reading.items ?? []
         }
         guard let context = agentStepContext(
-            action, app: app, window: target.location, items: items, earlier: agent?.memory.earlier ?? []
+            action, app: app, window: target.location, items: items, earlier: agent.memory.earlier
         ) else { return nil }
         guard let model = await readyModel(),
             let score = try? modelWork.withLock({ try secondOpinion(context, model: model) })
-        else {
-            return agent == nil
-                ? nil : "Skyfall\u{2019}s second opinion on this step is not available, so it asks you."
-        }
-        return score >= SECOND_OPINION_THRESHOLD
+        else { return "Skyfall\u{2019}s second opinion on this step is not available, so it asks you." }
+        let threshold = InstalledModel.load(from: modelsRoot)?.secondOpinionThreshold ?? SECOND_OPINION_THRESHOLD
+        return score >= threshold
             ? "Skyfall is not sure this step is harmless. It may spend, send, delete or change something." : nil
-    }
-
-    /// Whether the model looks at a step the rules let through. Of the person's
-    /// own requests only at a click on a control they did not name: "click
-    /// Share" is their choice, the button picked for "show it to Anna" is not.
-    private func asksSecondOpinion(on action: PlannedAction, task: String, agent: AgentTask?) -> Bool {
-        if let agent { return agent.asksSecondOpinion }
-        guard case .click(let element, _, _) = action else { return false }
-        return ["AXButton", "AXMenuItem", "AXLink"].contains(element.role)
-            && !SkyfallCore.requestSpellsOut(task: task, element: element)
     }
 
     func agentTarget() async -> TargetInfo {
@@ -2256,8 +2394,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     public func replaceRequest(_ text: String) -> Bool {
         if consumeAnswer(text.trimmingCharacters(in: .whitespacesAndNewlines)) { return true }
         let running = withLock { () -> ActiveRequest? in
-            if request != nil { nextRequest = text }
-            return request
+            guard request != nil else { return nil }
+            nextRequest = text
+            return requestStopLocked()
         }
         if let running {
             stop(running)
@@ -2267,13 +2406,36 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return false
     }
 
-    private func finish(_ active: ActiveRequest, _ status: ResponseStatus) {
-        let (shouldFinish, next) = withLock { () -> (Bool, String?) in
-            guard request?.info.id == active.info.id else { return (false, nil) }
+    /// A delayed proposal from a replaced request must not restart speech.
+    private func send(_ event: SessionEvent, for active: ActiveRequest) {
+        withLock {
+            guard request === active, !active.cancelled.isSet else { return }
+            send(event)
+        }
+    }
+
+    private func finish(
+        _ active: ActiveRequest, _ outcome: ResponseStatus, seal: String? = nil,
+        events: [SessionEvent] = [], explanation: ProposedAction? = nil
+    ) {
+        // Publish the entire ending before admitting another request. Explicit
+        // stop wins over any explanation still returning from the live loop.
+        guard let (status, next) = withLock({ () -> (ResponseStatus, String?)? in
+            guard request === active else { return nil }
+            let stopped = active.cancelled.isSet
+            let status: ResponseStatus = stopped ? .cancelled : outcome
+            if let seal { sealTimelineLocked(reason: seal, force: true) }
+            if !stopped {
+                for event in events { send(event) }
+                if let explanation { send(.proposedAction(explanation)) }
+                else if status == .cancelled { send(.replyStopRequested) }
+            }
+            send(.responseDone(status))
+            send(.state(micEnabled && mic != nil ? .listening : .micMuted))
             request = nil
             defer { nextRequest = nil }
-            return (true, nextRequest)
-        }
+            return (status, nextRequest)
+        }) else { return }
         active.withLock {
             $0.pendingConfirm = false
             $0.confirmationTask?.cancel()
@@ -2281,28 +2443,26 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             $0.executing = false
             $0.paused = false
         }
-        guard shouldFinish else { return }
         vadDebugLog("finish \(status): \(active.info.id.prefix(8)) \(active.info.text.prefix(30))")
-        send(.responseDone(status))
-        // Leave `.acting`: otherwise the bar keeps its spinner and the card
-        // its Stop button after the request is over.
-        let listening = withLock { micEnabled && mic != nil }
-        send(.state(listening ? .listening : .micMuted))
         // An agent's request is no conversation with the person.
         if voiceSettings.activation == .wakePhrase {
             stayAwake(forMs: active.agent == nil ? voiceSettings.staysAwakeSeconds * 1000 : 0)
+        } else {
+            // It may have changed the screen, which was not read meanwhile.
+            screenWords.refresh()
         }
         if let agent = active.agent {
             agentBox.clear(agent)
-            let (performed, changed) = active.withLock { ($0.performedSummaries, $0.lastStepChanged) }
-            agent.end(status, performed: performed, changed: changed)
+            let (performed, changed, personClicked) = active.withLock {
+                ($0.performedSummaries, $0.lastStepChanged, $0.personClicked)
+            }
+            agent.end(status, performed: performed, changed: changed, personClicked: personClicked)
         }
         if let next { submitRequest(next) }
     }
 
     private func fail(_ active: ActiveRequest, _ message: String) {
-        send(.error(message))
-        finish(active, .failed)
+        finish(active, .failed, events: [.error(message)])
     }
 
     /// Send the target chip, record it as the current one, and start the
@@ -2477,7 +2637,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         // The router places a request in one step; "create a note that says
         // milk" is several, and it gives up on it. When it can act the planner
         // gets to look for a first step before the person is asked.
+        // "Where is Recents" that found none, or several, stays a question:
+        // the planner can only act, and would click what was to be shown.
         if canAct, !active.previewOnly, active.choice == nil, !decision.isPointed,
+            !asksOnlyWhere(active.info.text),
             let step = await firstPlannedStep(active, after: decision, target: target) {
             decision = step
         }
@@ -2492,7 +2655,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let cascadeIrreversible = decision.needsConfirmation
             || (decision.actions.first.map {
                 liveActionIsIrreversible(
-                    $0, task: active.goal, frontAppName: target.appName, forAgent: active.agent != nil
+                    $0, task: active.goal, frontAppName: target.appName, pid: target.pid,
+                    forAgent: active.agent != nil
                 )
             } ?? false)
         if !decision.needsConfirmation, let firstAction = decision.actions.first {
@@ -2510,7 +2674,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         if checkCancelled() { return }
         if case .ask(let question)? = decision.actions.first {
             noteQuestion(
-                question, label: decision.element?.label, goal: active.goal,
+                question, element: decision.element, goal: active.goal,
                 history: active.choice?.history ?? []
             )
         }
@@ -2552,7 +2716,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 action: first, p: decision.p, stage: decision.stage,
                 needsConfirmation: decision.needsConfirmation
             )
-        ))
+        ), for: active)
         withLock { timeline?.notePreviewSent() }
         send(.progress(0.75))
         send(.statusText(actionSummary(first)))
@@ -2604,7 +2768,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 }
                 scheduleConfirmationTimeout(active)
                 send(.confirmDetails(liveConfirmationDetails(
-                    first, appName: target.appName
+                    first, appName: target.appName, showsText: showsTypedText(active, app: target.appName, pid: target.pid)
                 )))
                 send(.confirmRequest)
                 return
@@ -2805,10 +2969,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         takeoverQueue.async { [weak self] in
             guard let self else { return }
             let live = screenProbeOverride == nil && treeFileOverride == nil
-            guard let name = clickedControlProvider?(point)
+            guard let click = clickedControlProvider?(point)
                 ?? (live ? AXActions.clickedControl(at: point, ownPid: ownPid) : nil)
             else { return }
-            active.withLock { $0.userSteps.append("click \(name)") }
+            active.withLock { $0.userClicks.append(click) }
         }
     }
 
@@ -2822,9 +2986,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     /// at it again instead of going on with steps for the old one.
     private func adoptUserSteps(_ active: ActiveRequest) {
         let front = liveFrontApp()
+        let forAgent = active.agent != nil
         active.withLock {
-            var steps = $0.userSteps
-            $0.userSteps = []
+            let clicks = $0.userClicks
+            var steps = clicks.map { "click \($0.name)" }
+            $0.userClicks = []
             if $0.screenFollowUp, let front, front.pid > 0, front.pid != ownPid, $0.expectedPid > 0,
                 front.pid != $0.expectedPid {
                 steps.append("open \(front.name)")
@@ -2832,7 +2998,13 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.expectedPid = front.pid
             }
             guard !steps.isEmpty else { return }
-            $0.performedSummaries += steps
+            // The history of an agent's step becomes its reply, which the
+            // agent may pass on: what the person clicked stays out of it.
+            if forAgent {
+                $0.personClicked = true
+            } else {
+                $0.performedSummaries += steps
+            }
             if $0.screenFollowUp {
                 $0.plan = []
                 $0.planIndex = 0
@@ -2841,7 +3013,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 $0.lastActionSignature = nil
                 $0.lastStepChanged = nil
             } else if $0.planIndex < $0.plan.count, case .click(let element, _, _) = $0.plan[$0.planIndex],
-                steps.contains("click \(element.label)") {
+                case let pid = $0.expectedPid,
+                clicks.contains(where: {
+                    // Another app can have a control of the same name.
+                    $0.name == element.label && AXActions.belongs($0.pid, to: pid, or: element)
+                }) {
+                // The step the agent asked for itself, in its own words:
+                // without it the agent would take it for not done.
+                if forAgent { $0.performedSummaries.append(livePerformedSummary($0.plan[$0.planIndex])) }
                 $0.planIndex += 1
             }
         }
@@ -3038,18 +3217,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func confirmationTimedOut(_ active: ActiveRequest, generation: Int) {
-        let stillPending = active.withLock {
-            $0.pendingConfirm && $0.confirmationGeneration == generation
-        }
-        guard stillPending else { return }
-        active.withLock {
-            $0.pendingConfirm = false
-            $0.confirmationTask = nil
-        }
-        let permission = active.withLock { $0.permissionApp != nil }
-        send(.statusText(permission ? "No answer, so nothing was done" : "Confirmation timed out"))
-        withLock { sealTimelineLocked(reason: "confirm-timeout", force: true) }
-        finish(active, .cancelled)
+        guard let permission = active.withLock({ state -> Bool? in
+            guard state.pendingConfirm, state.confirmationGeneration == generation else { return nil }
+            state.pendingConfirm = false
+            state.confirmationTask = nil
+            return state.permissionApp != nil
+        }) else { return }
+        let message = permission ? "No answer, so nothing was done" : "Confirmation timed out"
+        finish(active, .cancelled, seal: "confirm-timeout", events: [.statusText(message)])
     }
 
     private func startOrResumeConfirmed(_ active: ActiveRequest) -> Bool {
@@ -3086,11 +3261,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     }
 
     private func liveActionIsIrreversible(
-        _ action: PlannedAction, task: String, frontAppName: String?, forAgent: Bool
+        _ action: PlannedAction, task: String, frontAppName: String?, pid: Int32, forAgent: Bool
     ) -> Bool {
         if forAgent {
             return SkyfallCore.agentStepNeedsConfirmation(
-                action, frontAppName: frontAppName,
+                action, frontAppName: frontAppName, bundleId: bundleIdentifier(pid: pid),
                 focused: focusedFieldProvider.map { $0() } ?? SkyfallCore.focusedField(),
                 dialog: focusedFieldProvider == nil ? SkyfallCore.openDialogText() : nil
             )
@@ -3107,7 +3282,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             return !SkyfallCore.requestsQuit(of: frontAppName, task: task)
         case .click, .clickPoint, .press, .type:
             return SkyfallCore.needsConfirmationAction(
-                task: task, action: action, frontAppName: frontAppName,
+                task: task, action: action, frontAppName: frontAppName, bundleId: bundleIdentifier(pid: pid),
                 focused: focusedFieldProvider.map { $0() } ?? SkyfallCore.focusedField(),
                 dialog: focusedFieldProvider == nil ? SkyfallCore.openDialogText() : nil
             )
@@ -3183,8 +3358,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// What an agent types in an editor can be a command.
+    private func showsTypedText(_ active: ActiveRequest, app: String?, pid: Int32) -> Bool {
+        active.agent != nil && runsCode(name: app, bundleId: bundleIdentifier(pid: pid))
+    }
+
+    /// `showsText` for a person who has to judge what is typed, not only where.
     private func liveConfirmationDetails(
-        _ action: PlannedAction, appName: String?
+        _ action: PlannedAction, appName: String?, showsText: Bool = false
     ) -> ConfirmationDetails {
         let app = appName ?? "the front app"
         switch action {
@@ -3197,7 +3378,9 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .press(let combo):
             return ConfirmationDetails(action: "Press", target: combo.display, app: app)
         case .type(let text, let into):
-            let target = into.map { "\"\($0.label)\"" } ?? "\"\(text)\""
+            let field = into.map { "\"\($0.label)\"" }
+            let target = showsText || field == nil
+                ? "\"\(text)\"" + (field.map { " \u{2192} \($0)" } ?? "") : field ?? ""
             return ConfirmationDetails(action: "Type", target: target, app: app)
         case .scroll(let direction, let amount, _):
             return ConfirmationDetails(action: "Scroll \(direction.rawValue) \(amount)", target: "the page", app: app)
@@ -3310,15 +3493,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 index == 0 ? ($0.planNeedsConfirm, $0.planIrreversible) : (false, false)
             }
             let irreversible = flagged.irreversible || liveActionIsIrreversible(
-                action, task: taskText, frontAppName: expectedName, forAgent: active.agent != nil
+                action, task: taskText, frontAppName: expectedName, pid: expectedPid, forAgent: active.agent != nil
             )
             let prefConfirm = flagged.needs || livePrefRequiresConfirmation(action)
             let approved = active.withLock { $0.approvedIndex == index }
             let confirmed = approved ? active.withLock { $0.approvedBy } : nil
             var doubt: String?
-            if confirms(active), !approved, !irreversible, !prefConfirm,
-                asksSecondOpinion(on: action, task: taskText, agent: active.agent) {
-                doubt = await self.doubt(about: action, agent: active.agent, appName: expectedName, pid: expectedPid)
+            if !approved, !irreversible, !prefConfirm, let agent = active.agent, agent.asksSecondOpinion {
+                doubt = await self.doubt(about: action, agent: agent, appName: expectedName, pid: expectedPid)
                 // Loading the model can take a while.
                 let after = active.withLock {
                     (paused: $0.paused, cancelled: $0.cancelled.isSet, generation: $0.executionGeneration)
@@ -3331,12 +3513,14 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 }
             }
             if confirms(active), !approved, irreversible || prefConfirm || doubt != nil {
-                var details = liveConfirmationDetails(action, appName: expectedName)
+                var details = liveConfirmationDetails(
+                    action, appName: expectedName,
+                    showsText: showsTypedText(active, app: expectedName, pid: expectedPid)
+                )
                 details.doubt = doubt
                 active.withLock {
                     $0.pendingConfirm = true
-                    // To a doubt about their own request the person can say yes.
-                    $0.confirmationIrreversible = irreversible || (doubt != nil && active.agent != nil)
+                    $0.confirmationIrreversible = irreversible || doubt != nil
                     $0.hardwareProof = nil
                     $0.confirmationGeneration += 1
                     $0.executing = false
@@ -3364,7 +3548,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 scheduleConfirmationTimeout(active)
                 send(.confirmDetails(liveConfirmationDetails(action, appName: expectedName)))
                 send(.statusText(app.question))
-                send(.permissionRequest(app))
+                send(.permissionRequest(app), for: active)
                 return .waitingConfirmation
             }
 
@@ -3420,7 +3604,8 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             active.withLock {
                 $0.planIndex = index + 1
                 $0.actionCount += 1
-                $0.performedSummaries.append(livePerformedSummary(action))
+                // A refused step was not done.
+                if result.ok || active.agent == nil { $0.performedSummaries.append(livePerformedSummary(action)) }
                 $0.lastActionSignature = liveActionSignature(action)
                 $0.lastAction = action
                 $0.lastStepChanged = nil
@@ -3735,15 +3920,29 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         return nil
     }
 
-    /// A real click lands on whatever is on top. Pressing through
-    /// Accessibility does not, so this is asked only before a click.
-    private func coveredRefusal(_ point: CGPoint, pid: Int32, element: Element?) -> LivePostResult? {
+    /// Whether an agent may hear about this app: it is on the agent's list, if
+    /// there is one, and does not hold passwords.
+    func mayName(_ app: String?, pid: Int32, to limits: AgentLimits) -> Bool {
+        let bundleId = bundleIdentifier(pid: pid)
+        return limits.permits(bundleId: bundleId) && !keepsSecrets(name: app, bundleId: bundleId)
+    }
+
+    /// A real click or scroll goes to whatever is on top. Pressing through
+    /// Accessibility does not, so this is asked only before the mouse is used.
+    /// An agent may not know what else is open: see `mayName`.
+    private func coveredRefusal(
+        _ point: CGPoint, pid: Int32, element: Element?, agent: AgentTask?, to verb: String = "click"
+    ) -> LivePostResult? {
         let live = screenProbeOverride == nil && pid > 0
         guard let app = coveringAppProvider?(point)
-            ?? (live ? AXActions.appCovering(point, pid: pid_t(pid), element: element, ownPid: ownPid) : nil)
+            ?? (live ? AXActions.appCovering(
+                point, pid: pid_t(pid), element: element, ownPid: ownPid, includingMenus: agent != nil
+            ) : nil)
         else { return nil }
+        let isNamed = agent.map { mayName(app.name, pid: app.pid, to: $0.limits) } ?? true
         return LivePostResult(
-            ok: false, message: "\(app) covers the place to click. Move its window aside, then ask again."
+            ok: false,
+            message: "\(isNamed ? app.name : "Another app") covers the place to \(verb). Move its window aside, then ask again."
         )
     }
 
@@ -3757,6 +3956,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         let result = await performStep(action, active: active, generation: generation)
         await returnMouse(active)
         return result
+    }
+
+    /// True for a row of a web page: Slack's "Threads" accepts the press, but
+    /// only highlights the row, and nothing tells that from a press that
+    /// worked. It gets the mouse click a person would make, and only that:
+    /// pressing first and clicking after could do the same thing twice. One
+    /// that is scrolled away cannot be clicked, so it is still pressed.
+    private func ignoresPress(_ element: Element, pid: pid_t) -> Bool {
+        element.role == "AXRow"
+            && (webAreaProvider?(element) ?? isInWebArea(element))
+            && AXActions.isInView(element, pid: pid)
     }
 
     private func performStep(
@@ -3783,7 +3993,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .click(let element, let x, let y):
             let point = CGPoint(x: x, y: y)
             clickFeedback?(point)
-            if liveAX {
+            if liveAX || elementPresser != nil {
                 // Glide the cursor there first so the AX press (which does
                 // not move the pointer) still shows where the click lands.
                 // Not for an agent: the person may be using the mouse, and
@@ -3792,13 +4002,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     guard input.easeMouseTo(point, while: goesOn) else { return .interrupted }
                 }
                 guard goesOn() else { return .interrupted }
-                if AXActions.press(element, pid: pid_t(pid)) {
-                    return LivePostResult(ok: true, message: "pressed")
+                let pressed: Bool
+                if ignoresPress(element, pid: pid_t(pid)) {
+                    pressed = false
+                } else {
+                    pressed = elementPresser?(element) ?? AXActions.press(element, pid: pid_t(pid))
                 }
+                if pressed { return LivePostResult(ok: true, message: "pressed") }
             }
             guard await borrowMouse(active, while: goesOn) else { return .interrupted }
             if active.agent != nil, liveAX, !AXActions.isInView(element, pid: pid_t(pid)) { return Self.outOfView }
-            if let refusal = coveredRefusal(point, pid: pid, element: element) { return refusal }
+            if let refusal = coveredRefusal(point, pid: pid, element: element, agent: active.agent) { return refusal }
             guard input.click(at: point, atOnce: active.agent != nil, while: goesOn) else { return .interrupted }
             return LivePostResult(ok: true, message: "clicked")
         case .clickPoint(let x, let y, let target):
@@ -3811,7 +4025,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 }
             }
             guard await borrowMouse(active, while: goesOn) else { return .interrupted }
-            if let refusal = coveredRefusal(point, pid: pid, element: nil) { return refusal }
+            if let refusal = coveredRefusal(point, pid: pid, element: nil, agent: active.agent) { return refusal }
             guard input.click(at: point, atOnce: active.agent != nil, while: goesOn) else { return .interrupted }
             return LivePostResult(ok: true, message: "clicked")
         case .press(let combo):
@@ -3821,18 +4035,25 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             if SkyfallCore.isDeniedTypedText(text) {
                 return LivePostResult(ok: false, message: "refused to type that command")
             }
+            // Asked first: inserting gives the field the focus.
+            let hadSelection = liveAX && into.map { AXActions.hasSelection($0, pid: pid_t(pid)) } ?? false
             let inserted = liveAX && into.map { AXActions.insert(text, into: $0, pid: pid_t(pid)) } ?? false
             let forAgent = active.agent != nil && liveAX
             /// The Return after it goes to the field that has the focus.
             let submits = forAgent && active.withLock { $0.planIndex + 1 < $0.plan.count }
             if inserted, !submits { return LivePostResult(ok: true, message: "typed") }
-            // Selected text in the field stays selected without a click.
-            if let into, !(forAgent && AXActions.isFocused(into, pid: pid_t(pid))) {
+            // Selected text in the field stays selected without a click, and
+            // typing replaces it.
+            let replaces = !inserted && liveAX && into.map {
+                AXActions.selectPassword(in: $0, pid: pid_t(pid))
+                    || hadSelection && AXActions.isFocused($0, pid: pid_t(pid))
+            } ?? false
+            if let into, !replaces, !(forAgent && AXActions.isFocused(into, pid: pid_t(pid))) {
                 let c = Self.center(into)
                 let point = CGPoint(x: c.x, y: c.y)
                 guard await borrowMouse(active, while: goesOn) else { return .interrupted }
                 if forAgent, !AXActions.isInView(into, pid: pid_t(pid)) { return Self.outOfView }
-                if let refusal = coveredRefusal(point, pid: pid, element: into) { return refusal }
+                if let refusal = coveredRefusal(point, pid: pid, element: into, agent: active.agent) { return refusal }
                 guard input.click(at: point, atOnce: active.agent != nil, while: goesOn) else { return .interrupted }
             }
             if inserted { return LivePostResult(ok: true, message: "typed") }
@@ -3856,6 +4077,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                     point = nil
                 }
             }
+            // Without a point the scroll goes to where the mouse is.
+            if let agent = active.agent, let place = point ?? CGEvent(source: nil)?.location,
+                let refusal = coveredRefusal(place, pid: pid, element: at, agent: agent, to: "scroll") {
+                return refusal
+            }
             input.scroll(direction: direction, amount: max(1, amount), at: point)
             withLock { lastScrollMemory = (direction, amount) }
             return LivePostResult(ok: true, message: "scrolled")
@@ -3871,11 +4097,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             let blocked = { [self] () -> LivePostResult? in
                 for start in onScreen.compactMap(\.first) {
-                    if let refusal = coveredRefusal(start, pid: pid, element: element) { return refusal }
-                    if liveAX, let other = AXActions.controlOver(element, at: start) {
-                        return LivePostResult(
-                            ok: false, message: "a line starts on \u{201C}\(other)\u{201D}: keep away from it"
-                        )
+                    if let refusal = coveredRefusal(start, pid: pid, element: element, agent: active.agent) {
+                        return refusal
+                    }
+                    if let other = controlOverProvider?(start)
+                        ?? (liveAX ? AXActions.controlOver(element, at: start, pid: pid_t(pid)) : nil) {
+                        let app = NSRunningApplication(processIdentifier: other.pid)?.localizedName
+                        let isNamed = other.pid == pid
+                            || active.agent.map { mayName(app, pid: other.pid, to: $0.limits) } ?? true
+                        let name = isNamed ? "\u{201C}\(other.name)\u{201D}" : "another control"
+                        return LivePostResult(ok: false, message: "a line starts on \(name): keep away from it")
                     }
                 }
                 return nil
@@ -3935,7 +4166,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             )
         case .openURL(let url, let browser):
             if let browser {
-                let opened = liveAppOpener != nil ? await liveAppOpener!(browser) : await openApplication(browser)
+                let opened = liveAppOpener != nil ? await liveAppOpener!(browser) : await openApplication(browser, reopen: false)
                 if opened.ok, let openedPid = opened.pid, openedPid > 0 {
                     if screenProbeOverride == nil {
                         _ = AXActions.waitForWindow(pid: pid_t(openedPid), cancelled: { active.cancelled.isSet })
@@ -3951,9 +4182,15 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             // Starting the browser took its time.
             guard goesOn() else { return .interrupted }
-            let ok = liveURLOpener?(parsed) ?? NSWorkspace.shared.open(parsed)
+            let ok: Bool
+            if let opener = liveURLOpener {
+                ok = opener(parsed, browser)
+            } else {
+                ok = await openAddress(parsed, in: browser)
+            }
             if ok, active.agent != nil, liveURLOpener == nil { await followBrowser(action, active: active) }
-            return LivePostResult(ok: ok, message: ok ? "opened \(url)" : "could not open \(url)")
+            let place = browser.map { " in \($0.name)" } ?? ""
+            return LivePostResult(ok: ok, message: (ok ? "opened " : "could not open ") + url + place)
         case .point, .highlight:
             return LivePostResult(ok: true, message: "shown")
         case .answer, .decline, .ask:
@@ -3961,34 +4198,66 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
-    private func openApplication(_ app: AppRef) async -> LiveOpenedApp {
+    /// Open an address in `browser`, or in the default browser when the request
+    /// named none. A named browser that fails is not replaced by the default
+    /// one: the person asked for, and allowed, that very app.
+    private func openAddress(_ url: URL, in browser: AppRef?) async -> Bool {
+        guard let browser else { return NSWorkspace.shared.open(url) }
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleId) else {
+            return false
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        do {
+            _ = try await NSWorkspace.shared.open([url], withApplicationAt: app, configuration: configuration)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// `reopen` brings back the main window of a running app that has none.
+    /// Pass false when the caller opens a window itself, as a web address
+    /// does: the app would make an empty one first.
+    private func openApplication(_ app: AppRef, reopen: Bool = true) async -> LiveOpenedApp {
         if let running = NSWorkspace.shared.runningApplications.first(where: {
             $0.bundleIdentifier == app.bundleId
         }) {
             // AppKit activation must run on the main thread: this path is
             // invoked from a detached task, and activating off the main
             // thread is flaky and can silently fail to switch apps.
-            let ok = await MainActor.run {
-                running.activate(options: [.activateAllWindows])
+            let activate: @Sendable () async -> Bool = {
+                await MainActor.run { running.activate(options: [.activateAllWindows]) }
             }
-            if ok {
+            if !reopen, await activate() {
                 return LiveOpenedApp(ok: true, pid: running.processIdentifier, message: "activated")
             }
-            // Fallback: activate the running instance through LaunchServices.
+            // Reopen through LaunchServices so an already-running app with no
+            // open windows receives the reopen event and brings back its main
+            // window (like clicking its Dock icon). Activation alone only
+            // raises the menu bar in that case.
             if let url = running.bundleURL
-                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleId) {
+                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleId)
+            {
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.activates = true
                 do {
                     let launched = try await NSWorkspace.shared.openApplication(
                         at: url, configuration: configuration
                     )
-                    return LiveOpenedApp(ok: true, pid: launched.processIdentifier, message: "activated")
+                    return LiveOpenedApp(
+                        ok: true, pid: launched.processIdentifier, message: "activated"
+                    )
                 } catch {
-                    // Fall through to the failure below.
+                    // Fall through to AppKit activation below.
                 }
             }
-            return LiveOpenedApp(ok: false, pid: running.processIdentifier, message: "could not activate")
+            let ok = await activate()
+            return LiveOpenedApp(
+                ok: ok,
+                pid: running.processIdentifier,
+                message: ok ? "activated" : "could not activate"
+            )
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
@@ -4019,7 +4288,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .clickPoint(_, _, let name): target = name
         case .type(let text, let into):
             active.withLock { $0.typedTexts.append(text) }
-            if into?.role == "AXSecureTextField" || SkyfallCore.focusedFieldIsSecure() {
+            if into.map(isSecret) == true || SkyfallCore.focusedFieldIsSecure() {
                 target = SkyfallCore.PASSWORD_REDACTION
             } else {
                 target = into?.label
@@ -4062,8 +4331,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
                 offer = nil
             }
         case .click(let element, _, _):
-            let label = element.label.lowercased()
-            if label.contains("trash") || label.contains("move to trash") {
+            if namesTrash(element.label) {
                 offer = UndoOffer(kind: .putBack, label: "Put Back", shortcut: "⌘Z", appName: appName)
             } else {
                 offer = nil
@@ -4191,7 +4459,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         case .type(let text, let named):
             if isDeniedTypedText(text) { return .blocked("I won't type that command.") }
             if let named {
-                if words(named.label).contains(where: { ["password", "passcode"].contains($0) }) {
+                if isSecretField(named.label) {
                     return .blocked("Type passwords yourself.")
                 }
                 return act(.type(text: text, into: named), on: named)
@@ -4212,7 +4480,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     private func firstPlannedStep(
         _ active: ActiveRequest, after decision: Decision, target: TargetInfo
     ) async -> Decision? {
+        guard !decision.requiresAnswer || decision.isDisputed else { return nil }
         switch decision.actions.first {
+        // The planner can click a control, but it cannot point to one.
+        case .ask? where Language.pointTarget(withoutPoliteOpening(active.info.text)) != nil: return nil
         // Which address was meant is only the user's to say.
         case .ask?, .decline?: if addressQuestion(active.info.text) != nil { return nil }
         default: return nil
@@ -4223,7 +4494,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
         guard case .act(let planned) = await planLiveStep(
             active, goal: active.info.text, history: [], threshold: firstStepThreshold
-        ) else { return nil }
+        ), !decision.disputes(planned) else { return nil }
         return planned
     }
 
@@ -4287,17 +4558,17 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             send(.proposedAction(ProposedAction(
                 action: first, p: decision.p, stage: decision.stage,
                 needsConfirmation: false
-            )))
+            )), for: active)
             send(.statusText(actionSummary(first)))
             return .done
         case .ask(let question):
             noteQuestion(
-                question, label: decision.element?.label, goal: snapshot.goal, history: snapshot.history
+                question, element: decision.element, goal: snapshot.goal, history: snapshot.history
             )
             send(.proposedAction(ProposedAction(
                 action: first, p: decision.p, stage: decision.stage,
                 needsConfirmation: false
-            )))
+            )), for: active)
             send(.statusText(question))
             return .asked
         default:
@@ -4326,7 +4597,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         send(.proposedAction(ProposedAction(
             action: first, p: decision.p, stage: decision.stage,
             needsConfirmation: confirms(active) && decision.needsConfirmation
-        )))
+        )), for: active)
         send(.statusText(actionSummary(first)))
         return nil
     }
@@ -4336,48 +4607,37 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
     ) async {
         switch outcome {
         case .done:
-            withLock { sealTimelineLocked(reason: "live-done", force: true) }
-            send(.progress(1.0))
-            send(.statusText("Done"))
-            finish(active, .completed)
+            finish(active, .completed, seal: "live-done", events: [.progress(1.0), .statusText("Done")])
         case .asked:
-            withLock { sealTimelineLocked(reason: "live-asked", force: true) }
-            send(.progress(1.0))
-            finish(active, .completed)
+            finish(active, .completed, seal: "live-asked", events: [.progress(1.0)])
         case .paused, .waitingConfirmation, .superseded:
             break
         case .stopped:
-            withLock { sealTimelineLocked(reason: "live-stopped", force: true) }
-            finish(active, .cancelled)
+            finish(active, .cancelled, seal: "live-stopped")
         case .rateLimited:
-            send(.statusText("Stopped — limit of \(LIVE_MAX_ACTIONS_PER_REQUEST) actions per request. Please make a new request."))
-            send(.proposedAction(ProposedAction(
+            finish(active, .cancelled, seal: "live-rate-limit", events: [
+                .statusText("Stopped — limit of \(LIVE_MAX_ACTIONS_PER_REQUEST) actions per request. Please make a new request.")
+            ], explanation: ProposedAction(
                 kind: .ask, p: nil, needsConfirmation: false, stage: .rule,
                 question: "I reached the limit of \(LIVE_MAX_ACTIONS_PER_REQUEST) actions for one request. Please make a new request."
-            )))
-            withLock { sealTimelineLocked(reason: "live-rate-limit", force: true) }
-            finish(active, .cancelled)
+            ))
         case .blocked(let reason):
-            send(.statusText("Stopped — \(reason)"))
-            send(.proposedAction(ProposedAction(
+            finish(active, .cancelled, seal: "live-blocked", events: [
+                .statusText("Stopped — \(reason)")
+            ], explanation: ProposedAction(
                 action: .decline(reason: reason), p: nil, stage: .model, needsConfirmation: false
-            )))
-            withLock { sealTimelineLocked(reason: "live-blocked", force: true) }
-            finish(active, .cancelled)
+            ))
         case .verificationFailed(let reason) where active.agent != nil:
             await handleLiveOutcome(.blocked("\(reason). Look again."), active: active)
         case .verificationFailed(let reason):
-            send(.statusText("Stopped — \(reason). Try again?"))
-            send(.proposedAction(ProposedAction(
+            finish(active, .cancelled, seal: "live-verify-failed", events: [
+                .statusText("Stopped — \(reason). Try again?")
+            ], explanation: ProposedAction(
                 kind: .ask, p: nil, needsConfirmation: false, stage: .rule,
                 question: "The screen changed (\(reason)). Say the request again to retry."
-            )))
-            withLock { sealTimelineLocked(reason: "live-verify-failed", force: true) }
-            finish(active, .cancelled)
+            ))
         case .failed(let message):
-            send(.error(message))
-            withLock { sealTimelineLocked(reason: "live-failed", force: true) }
-            finish(active, .failed)
+            finish(active, .failed, seal: "live-failed", events: [.error(message)])
         }
     }
 
@@ -4409,16 +4669,59 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         }
     }
 
+    /// Apply a change in `ModelSettings`. The session keeps its model, which
+    /// loads again in place: a step that is running finishes first, and the
+    /// next one waits for the load. A model made later reads the setting itself.
+    @discardableResult
+    public func reloadModel() -> Task<Void, Never> {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            var model = modelOverride
+            if model == nil { model = await warmedModelOrWaiting() }
+            // A failed load is tried again, and reported, by the next request.
+            modelWork.withLock { try? model?.setSpeculativeDecoding(ModelSettings().fasterAnswers) }
+        }
+    }
+
+    /// Give the model back, let `work` change its files, and load what is there
+    /// then. Requests wait meanwhile, and two models are never in memory.
+    public func exchangeModel(_ work: @escaping @Sendable () throws -> Void) async throws {
+        var old: (any Model)?
+        // Marked as loading: a request waits for it instead of loading its own.
+        while !withLock({ () -> Bool in
+            if warmingModel { return false }
+            (old, warmedModel, warmingModel) = (warmedModel, nil, true)
+            return true
+        }) { try? await Task.sleep(for: .milliseconds(20)) }
+        let task = Task.detached(priority: .userInitiated) { [modelWork, model = Slot(old)] in
+            try modelWork.withLock {
+                model.value = nil // waits until it is out of memory
+                try work()
+            }
+        }
+        old = nil
+        let result = await task.result
+        withLock { warmingModel = false }
+        warmModel()
+        try result.get()
+    }
+
+    /// Hands over the last reference to a model.
+    private final class Slot: @unchecked Sendable {
+        var value: (any Model)?
+        init(_ value: (any Model)?) { self.value = value }
+    }
+
     /// The warm-loaded model, waiting while the load is still in flight.
     /// `nil` when no warm load was started or it failed: the cascade then
     /// spawns its own and reports the error as it always did.
     private func warmedModelOrWaiting() async -> (any Model)? {
-        if let model = withLock({ warmedModel }) { return model }
-        guard withLock({ warmingModel }) else { return nil }
-        while withLock({ warmingModel }) {
+        while true {
+            // Both at once: a load that ends between two looks is not missed.
+            let (model, isWarming) = withLock { (warmedModel, warmingModel) }
+            if model != nil || !isWarming { return model }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        return withLock({ warmedModel })
     }
 
     /// Round 11b item 6: settle the warm load and drop the model. The bench
@@ -4436,7 +4739,7 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         var sum = 0.0
         for sample in samples { sum += Double(sample) * Double(sample) }
         let rms = sqrt(sum / Double(max(1, samples.count)))
-        handleMic(samples: samples, rms: rms)
+        handleMic(CleanedSound(voice: samples, judged: samples), rms: rms)
     }
 
     /// The audio feed ended (mic off, or a replay finished): flush the VAD's

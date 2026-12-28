@@ -11,7 +11,7 @@ struct SkyfallVoiceBench: AsyncParsableCommand {
             VoiceGenerate.self,
             Run.self,
             Engines.self,
-            Echo.self,
+            Echo.self, EchoRooms.self,
             BargeIn.self,
             Record.self,
             Decide.self,

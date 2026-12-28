@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SkyfallCore
+import SkyfallL10n
 import SkyfallSession
 import SwiftUI
 
@@ -37,12 +38,18 @@ public enum DownloadStartError: Error, Equatable {
 @MainActor
 public final class OnboardingController {
     public let state: OnboardingState
+    public let l10n: L10n
     public let permissions = Permissions()
     public let manager: DownloadManager
     private let preparer = ModelPreparer()
 
-    /// The committed download manifest (bundle copy, else repo config).
-    public let lock: ModelsLock
+    /// The committed download manifest (bundle copy, else repo config), with
+    /// the installed language model in place of the one the app came with.
+    public private(set) var lock: ModelsLock
+    private let bundledLock: ModelsLock
+
+    /// A newer language model, offered in Settings.
+    public private(set) lazy var modelUpdater = ModelUpdater(controller: self, feed: ModelFeed())
 
     private var window: NSWindow?
     /// The practice request is in flight (set by the Try-it step, cleared by
@@ -74,13 +81,19 @@ public final class OnboardingController {
     /// the model in memory).
     public var modelsRemoved: (() -> Void)?
 
+    /// Reply voices have their own playback engine. Leave the live session running.
+    public var replyModelChanged: (() -> Void)?
+
     public init(
         state: OnboardingState = OnboardingState(),
         lock: ModelsLock? = nil,
-        manager: DownloadManager? = nil
+        manager: DownloadManager? = nil,
+        l10n: L10n = .english
     ) throws {
         self.state = state
-        self.lock = try lock ?? ModelsLock.bundledOrRepo()
+        self.l10n = l10n
+        bundledLock = try lock ?? ModelsLock.bundledOrRepo()
+        self.lock = bundledLock
         self.manager = manager ?? DownloadManager()
         let (onProgress, onPhase) = (self.manager.onProgress, self.manager.onPhase)
         self.manager.onProgress = { [weak self] value in
@@ -97,20 +110,43 @@ public final class OnboardingController {
                 state.downloadPhase = value
             }
         }
+        readInstalledModel()
+        deleteOldPartial()
+    }
+
+    /// A paused download of model 1.0, which nothing goes on with any more.
+    private func deleteOldPartial() {
+        let old = "gemma-4-E2B-skyfall_coreai_4k"
+        guard !bundledLock.model.isEmpty, !bundledLock.artifacts.contains(where: { $0.id == old }) else { return }
+        try? FileManager.default.removeItem(
+            at: modelsRoot.deletingLastPathComponent().appendingPathComponent("staging").appendingPathComponent(old)
+        )
     }
 
     public var modelsRoot: URL { SkyfallCore.modelRoot() }
 
+    /// The language model on disk is another one now.
+    func readInstalledModel() {
+        state.objectWillChange.send() // Settings shows the version and watches the state
+        lock = bundledLock.describing(InstalledModel.onDisk(in: modelsRoot))
+        modelUpdater.installedModelChanged()
+    }
+
     /// The artifacts the user selected: the model always, voice optionally.
-    /// Apple SpeechAnalyzer needs no downloads; Parakeet needs the voice artifacts,
-    /// FluidVoice's model only those that detect speech.
+    /// Apple SpeechAnalyzer needs no downloads; Parakeet and Qwen3-ASR need
+    /// their sherpa-onnx voice stacks, FluidVoice's model only what detects speech.
     public func artifacts(includeVoice: Bool, engine: VoiceEngineKind = .parakeet) -> [ModelArtifact] {
         var result = lock.model
         if includeVoice {
             switch engine {
-            case .parakeet: result += lock.voice
-            case .fluidVoice: result += lock.voiceDetection
-            case .appleSpeechAnalyzer: break
+            case .parakeet:
+                result += lock.voice
+            case .qwen3ASR:
+                result += lock.qwen3ASRStack
+            case .fluidVoice:
+                result += lock.voiceDetection
+            case .appleSpeechAnalyzer:
+                break
             }
         }
         return result
@@ -145,20 +181,23 @@ public final class OnboardingController {
                 styleMask: [.titled, .closable, .resizable],
                 backing: .buffered, defer: false
             )
-            window.title = "Set up Skyfall"
+            window.title = l10n.string("window.title", table: .onboarding)
             window.titlebarAppearsTransparent = false
             window.isReleasedWhenClosed = false
             window.minSize = NSSize(width: 640, height: 500)
             window.maxSize = NSSize(width: 820, height: 760)
             window.contentView = NSHostingView(
-                rootView: OnboardingRootView(state: state, controller: self, startingStep: starting)
+                rootView: OnboardingRootView(
+                    state: state, controller: self, startingStep: starting, l10n: l10n
+                )
+                .skyfallLocalization(l10n)
             )
             window.center()
             self.window = window
         }
         // A real app while setup is open: Dock icon, ⌘Tab, focus returns
         // here from the privacy prompts and System Settings.
-        if let window { WindowPresence.track(window) }
+        if let window { WindowPresence.track(window, l10n: l10n) }
         window?.makeKeyAndOrderFront(nil)
     }
 
@@ -224,22 +263,40 @@ public final class OnboardingController {
                manager.isPresent(artifact, modelsRoot: modelsRoot) { continue }
             state.setDownloadStatus(.running(progress: nil), for: artifact.id)
             do {
-                try await manager.fetch(artifact, modelsRoot: modelsRoot, token: token)
+                try await manager.fetch(artifact, modelsRoot: modelsRoot, token: token, l10n: l10n)
                 // Extracting the voice archive takes seconds: off the main actor.
                 let (manager, root) = (manager, modelsRoot)
                 try await Task.detached(priority: .userInitiated) {
                     try manager.install(artifact, modelsRoot: root)
                 }.value
                 state.setDownloadStatus(.verified, for: artifact.id)
-                installed = true
+                if artifact.dest == LITERT_MODEL_FILENAME,
+                   InstalledModel.load(from: modelsRoot)?.sha256 != artifact.sha256 {
+                    try? InstalledModel(
+                        version: artifact.version, url: artifact.url, sha256: artifact.sha256, bytes: artifact.bytes
+                    ).save(in: modelsRoot)
+                    readInstalledModel()
+                }
+                if artifact.group == "tts" {
+                    replyModelChanged?()
+                } else {
+                    installed = true
+                }
             } catch is CancellationError {
                 // Paused mid-stream: the partial stays on disk for resume, and
                 // the artifacts after it wait too.
                 state.setDownloadStatus(.running(progress: nil), for: artifact.id)
                 return DownloadRunResult(verified: false, error: nil)
             } catch {
-                state.setDownloadStatus(.failed(describe(error)), for: artifact.id)
+                state.setDownloadStatus(.failed(Self.describe(error, l10n: l10n)), for: artifact.id)
                 lastError = error
+                // Stop once a connectivity failure exhausted its retries so
+                // remaining artifacts don't each repeat the full backoff.
+                // Queued packages would too: they go back to Download.
+                if DownloadManager.isTransientNetworkError(error) {
+                    state.queued = []
+                    break
+                }
             }
         }
         let verified = !artifacts.isEmpty
@@ -247,24 +304,36 @@ public final class OnboardingController {
         return DownloadRunResult(verified: verified, error: lastError)
     }
 
-    private func describe(_ error: any Error) -> String {
+    /// The artifact card, footer and preparation step share the same messages.
+    nonisolated static func describe(_ error: any Error, l10n: L10n = .english) -> String {
+        if let error = error as? DownloadStartError {
+            switch error {
+            case .termsNotAccepted:
+                return l10n.string("error.license", table: .onboarding)
+            case .alreadyRunning:
+                return l10n.string("error.busy", table: .onboarding)
+            }
+        }
         if let error = error as? DownloadManager.ManagerError {
             switch error {
             case .insufficientSpace(let free, let required):
-                return "Not enough disk space: \(freeLabel(free)) free, \(freeLabel(required)) needed."
+                return l10n.format(
+                    "error.space", table: .onboarding,
+                    l10n.format("size.gb", table: .onboarding, Double(free) / 1_000_000_000),
+                    l10n.format("size.gb", table: .onboarding, Double(required) / 1_000_000_000)
+                )
             case .checksumMismatch:
-                return "The downloaded file didn't match its checksum; it was removed. Press Download to try again."
+                return l10n.string("error.checksum", table: .onboarding)
             case .unexpectedStatus(let code):
-                return "The server responded with status \(code)."
+                return l10n.format("error.status", table: .onboarding, String(code))
             case .extractionFailed(let code):
-                return "Extracting the archive failed (tar exit \(code))."
+                return l10n.format("error.extraction", table: .onboarding, String(code))
             }
         }
-        return (error as any CustomStringConvertible).description
-    }
-
-    private func freeLabel(_ bytes: Int64) -> String {
-        String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
+        if DownloadManager.isTransientNetworkError(error) {
+            return l10n.string("error.connection", table: .onboarding)
+        }
+        return String(describing: error)
     }
 
     // MARK: Installed scan
@@ -333,28 +402,33 @@ public final class OnboardingController {
     public func prepare(
         progress: @escaping @Sendable (String) -> Void
     ) async throws -> ModelPreparer.Result {
-        try await preparer.prepare(modelsRoot: modelsRoot, progress: progress)
+        try await preparer.prepare(modelsRoot: modelsRoot, l10n: l10n, progress: progress)
     }
 
     // MARK: Remove models (Settings)
 
-    /// Delete a package's files; returns the freed bytes. Refused (0) while a
-    /// download runs.
+    /// Delete a package's files; returns the freed bytes. Shared artifacts
+    /// still needed by another installed or partial package are preserved.
+    /// Refused (0) while a download runs.
     @discardableResult
     public func remove(_ package: ModelPackage) -> Int64 {
-        guard !state.isDownloading else { return 0 }
-        let freed = removeFiles(of: package.artifacts)
-        modelsRemoved?()
+        guard !state.isDownloading, modelUpdater.stage != .switching else { return 0 }
+        let keptIDs = Set(
+            packages
+                .filter { $0.kind != package.kind && hasOwnFiles($0) }
+                .flatMap(\.artifacts)
+                .map(\.id)
+        )
+        let removable = package.artifacts.filter { !keptIDs.contains($0.id) }
+        let freed = removeFiles(of: removable)
+        if package.kind == .tts { replyModelChanged?() } else { modelsRemoved?() }
         return freed
     }
 
     /// Delete every downloaded artifact; returns the freed space label.
     public func removeDownloadedModels() -> String {
         let freed = removeFiles(of: lock.artifacts)
-        if freed >= 1_000_000_000 {
-            return String(format: "%.1f GB freed", Double(freed) / 1_000_000_000)
-        }
-        return String(format: "%.0f MB freed", Double(freed) / 1_000_000)
+        return l10n.format("removal.freed", table: .onboarding, DownloadFooter.sizeLabel(freed, l10n: l10n))
     }
 
     /// Each artifact's real paths: the installed file, or the directory its
@@ -374,6 +448,7 @@ public final class OnboardingController {
                 // What the runtime compiled from the model, over 1 GB; it is
                 // named after the file's date, so a new download never uses it.
                 targets.append(root.appendingPathComponent("litert-cache"))
+                targets.append(InstalledModel.note(in: root))
                 state.setPrepareDone(false)
             }
             installedCache[artifact.id] = nil
@@ -403,6 +478,8 @@ public final class OnboardingController {
                 try? fileManager.removeItem(at: directory)
             }
         }
+        // A download after this gets the model of the app again.
+        readInstalledModel()
         return freed
     }
 

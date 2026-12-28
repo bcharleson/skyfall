@@ -1,5 +1,6 @@
 import Foundation
 import SkyfallCore
+import SkyfallL10n
 import SkyfallSession
 
 // ---------------------------------------------------------------------------
@@ -16,26 +17,30 @@ public enum OnboardingStep: Int, CaseIterable, Identifiable, Sendable {
 
     public var id: Int { rawValue }
 
-    public var title: String {
+    public var title: String { title() }
+
+    public func title(l10n: L10n = .english) -> String {
         switch self {
-        case .welcome: return "Welcome"
-        case .download: return "Download"
-        case .prepare: return "Prepare"
-        case .permissions: return "Permissions"
-        case .tryIt: return "Try it"
-        case .done: return "Start"
+        case .welcome: return l10n.string("step.welcome.title", table: .onboarding)
+        case .download: return l10n.string("step.download.title", table: .onboarding)
+        case .prepare: return l10n.string("step.prepare.title", table: .onboarding)
+        case .permissions: return l10n.string("step.permissions.title", table: .onboarding)
+        case .tryIt: return l10n.string("step.tryIt.title", table: .onboarding)
+        case .done: return l10n.string("step.done.title", table: .onboarding)
         }
     }
 
     /// The step's one-line purpose (the rail's caption).
-    public var caption: String {
+    public var caption: String { caption() }
+
+    public func caption(l10n: L10n = .english) -> String {
         switch self {
-        case .welcome: return "What Skyfall is"
-        case .download: return "Choose models"
-        case .prepare: return "Warm it up"
-        case .permissions: return "Grant access"
-        case .tryIt: return "See it work"
-        case .done: return "Finish"
+        case .welcome: return l10n.string("step.welcome.caption", table: .onboarding)
+        case .download: return l10n.string("step.download.caption", table: .onboarding)
+        case .prepare: return l10n.string("step.prepare.caption", table: .onboarding)
+        case .permissions: return l10n.string("step.permissions.caption", table: .onboarding)
+        case .tryIt: return l10n.string("step.tryIt.caption", table: .onboarding)
+        case .done: return l10n.string("step.done.caption", table: .onboarding)
         }
     }
 }
@@ -63,6 +68,7 @@ public final class OnboardingState: ObservableObject {
         static let tryIt = "skyfall.onboarding.tryIt"
         static let statuses = "skyfall.onboarding.statuses"
         static let prepare = "skyfall.onboarding.prepare"
+        static let modelPutOff = "skyfall.modelUpdatePutOff"
     }
 
     private let defaults: UserDefaults
@@ -81,6 +87,12 @@ public final class OnboardingState: ObservableObject {
     @Published public internal(set) var downloading: Set<String> = []
     @Published public internal(set) var downloadProgress: [String: DownloadProgress] = [:]
     @Published public internal(set) var downloadPhase: DownloadPhase?
+
+    /// The model version the person answered "Later" to.
+    var modelOfferPutOff: String? {
+        get { defaults.string(forKey: Keys.modelPutOff) }
+        set { defaults.set(newValue, forKey: Keys.modelPutOff) }
+    }
 
     /// Packages waiting for the current run to end, in order.
     @Published public internal(set) var queued: [ModelPackage] = []

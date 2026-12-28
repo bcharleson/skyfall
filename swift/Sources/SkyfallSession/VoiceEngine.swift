@@ -10,14 +10,9 @@ import SkyfallVoice
 public enum VoiceEngineError: Error {
     case sherpaLibraryMissing
     case parakeetDirectoryMissing
+    case qwen3ASRDirectoryMissing
     case vadModelMissing
     case fluidModelMissing
-}
-
-/// Cuts the microphone's audio into segments and turns each into text.
-public protocol SpeechEngine: Sendable {
-    var segmenter: SpeechSegmenter { get }
-    func transcribe(_ samples: [Float]) async throws -> String
 }
 
 private func loadSherpa(modelsRoot: URL) throws -> SherpaLibrary {
@@ -44,7 +39,7 @@ private func loadSegmenter(library: SherpaLibrary, modelsRoot: URL, silenceMs: D
 
 /// The same voice detection, with the model FluidVoice downloaded behind it.
 /// The segmenter has one owner at a time, as in `VoiceEngine`.
-public final class FluidVoiceEngine: SpeechEngine, @unchecked Sendable {
+public final class FluidVoiceEngine: @unchecked Sendable {
     public let recognizer: FluidRecognizer
     public let segmenter: SpeechSegmenter
 
@@ -54,10 +49,6 @@ public final class FluidVoiceEngine: SpeechEngine, @unchecked Sendable {
             library: loadSherpa(modelsRoot: modelsRoot), modelsRoot: modelsRoot, silenceMs: silenceMs
         )
         recognizer = try await FluidRecognizer(model: model)
-    }
-
-    public func transcribe(_ samples: [Float]) async throws -> String {
-        try await recognizer.transcribe(samples)
     }
 }
 
@@ -72,7 +63,33 @@ public func parakeetDirectory(modelsRoot: URL) -> URL? {
         return nil
     }
     for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where entry.hasDirectoryPath {
-        if FileManager.default.fileExists(atPath: entry.appendingPathComponent("encoder.int8.onnx").path) {
+        if !entry.lastPathComponent.contains("qwen3"),
+           FileManager.default.fileExists(atPath: entry.appendingPathComponent("encoder.int8.onnx").path),
+           FileManager.default.fileExists(atPath: entry.appendingPathComponent("joiner.int8.onnx").path)
+        {
+            return entry
+        }
+    }
+    return nil
+}
+
+/// The Qwen3-ASR 0.6B (int8) directory under `<models root>/voice/`.
+public func qwen3ASRDirectory(modelsRoot: URL) -> URL? {
+    let root = modelsRoot.appendingPathComponent("voice")
+    let preferred = root.appendingPathComponent("sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25")
+    if FileManager.default.fileExists(atPath: preferred.appendingPathComponent("conv_frontend.onnx").path),
+       FileManager.default.fileExists(atPath: preferred.appendingPathComponent("encoder.int8.onnx").path)
+    {
+        return preferred
+    }
+    guard let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
+        return nil
+    }
+    for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where entry.hasDirectoryPath {
+        if entry.lastPathComponent.contains("qwen3-asr"),
+           FileManager.default.fileExists(atPath: entry.appendingPathComponent("conv_frontend.onnx").path),
+           FileManager.default.fileExists(atPath: entry.appendingPathComponent("encoder.int8.onnx").path)
+        {
             return entry
         }
     }
@@ -82,7 +99,7 @@ public func parakeetDirectory(modelsRoot: URL) -> URL? {
 /// The sherpa handles are used from the audio thread (VAD accept/pop), the
 /// segment queue (transcribe), and the session thread (reset) — one owner per
 /// handle at a time, by construction; the class itself carries no state.
-public final class VoiceEngine: SpeechEngine, @unchecked Sendable {
+public final class VoiceEngine: @unchecked Sendable {
     public let library: SherpaLibrary
     public let recognizer: SherpaRecognizer
     public let segmenter: SpeechSegmenter
@@ -90,17 +107,24 @@ public final class VoiceEngine: SpeechEngine, @unchecked Sendable {
     /// - Parameter silenceMs: the VAD silence threshold that closes a
     ///   segment; 300 is round 6's recommendation, the early-endpoint
     ///   measurement runs 200.
-    public init(modelsRoot: URL, silenceMs: Double = 300) throws {
+    public init(modelsRoot: URL, silenceMs: Double = 300, model: SherpaModel = .parakeet) throws {
         library = try loadSherpa(modelsRoot: modelsRoot)
-        guard let parakeet = parakeetDirectory(modelsRoot: modelsRoot) else {
-            throw VoiceEngineError.parakeetDirectoryMissing
+
+        let modelDir: URL
+        switch model {
+        case .qwen3ASR:
+            guard let dir = qwen3ASRDirectory(modelsRoot: modelsRoot) else {
+                throw VoiceEngineError.qwen3ASRDirectoryMissing
+            }
+            modelDir = dir
+        default:
+            guard let parakeet = parakeetDirectory(modelsRoot: modelsRoot) else {
+                throw VoiceEngineError.parakeetDirectoryMissing
+            }
+            modelDir = parakeet
         }
-        recognizer = try SherpaRecognizer(library: library, model: .parakeet, paths: SherpaModelPaths(directory: parakeet))
+        recognizer = try SherpaRecognizer(library: library, model: model, paths: SherpaModelPaths(directory: modelDir))
 
         segmenter = try loadSegmenter(library: library, modelsRoot: modelsRoot, silenceMs: silenceMs)
-    }
-
-    public func transcribe(_ samples: [Float]) async throws -> String {
-        try recognizer.transcribe(samples)
     }
 }

@@ -26,11 +26,20 @@ func givesPermission(_ element: Element) -> Bool {
 
 /// True when an agent's step needs the person's click.
 public func agentStepNeedsConfirmation(
-    _ action: PlannedAction, frontAppName: String?, focused: FocusedField?, dialog: @autoclosure () -> String? = nil
+    _ action: PlannedAction, frontAppName: String?, bundleId: String? = nil, focused: FocusedField?,
+    dialog: @autoclosure () -> String? = nil
 ) -> Bool {
+    if runsCode(name: frontAppName, bundleId: bundleId) {
+        // Any of these can start a build or reach the editor's own terminal,
+        // and nothing on the screen says for certain which do.
+        switch action {
+        case .click, .clickPoint, .press, .type, .drag: return true
+        default: break
+        }
+    }
     func risky(_ action: PlannedAction, focused: FocusedField?) -> Bool {
         needsConfirmationAction(
-            task: "", action: action, frontAppName: frontAppName, focused: focused, dialog: dialog()
+            task: "", action: action, frontAppName: frontAppName, bundleId: bundleId, focused: focused, dialog: dialog()
         )
     }
     if risky(action, focused: focused) { return true }

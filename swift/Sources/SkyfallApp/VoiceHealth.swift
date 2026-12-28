@@ -2,6 +2,7 @@ import AVFoundation
 import CoreAudio
 import CoreGraphics
 import Foundation
+import SkyfallL10n
 import SkyfallSession
 import SkyfallVoice
 
@@ -25,11 +26,13 @@ import SkyfallVoice
 final class VoiceHealth {
     /// Exact-zero input for this long counts as a dead microphone.
     let silenceWindow: TimeInterval
+    private let l10n: L10n
     private var silentSince: Date?
     private var shownWarning: String?
 
-    init(silenceWindow: TimeInterval = 3) {
+    init(silenceWindow: TimeInterval = 3, l10n: L10n = .english) {
         self.silenceWindow = silenceWindow
+        self.l10n = l10n
     }
 
     /// Forget any silence tracking (new session).
@@ -42,35 +45,50 @@ final class VoiceHealth {
 
     /// The voice parts the engine needs that are not installed, by name;
     /// empty when the stack is complete. Same paths VoiceEngine loads.
-    static func missingVoiceParts(modelsRoot: URL, engine: VoiceEngineKind = .parakeet) -> [String] {
+    static func missingVoiceParts(
+        modelsRoot: URL, engine: VoiceEngineKind = .parakeet, l10n: L10n = .english
+    ) -> [String] {
         // Apple SpeechAnalyzer ships with the OS; nothing to download.
         guard engine != .appleSpeechAnalyzer else { return [] }
         var missing: [String] = []
-        if sherpaLibraryPath(modelsRoot: modelsRoot) == nil { missing.append("speech runtime") }
-        if engine == .parakeet, parakeetDirectory(modelsRoot: modelsRoot) == nil { missing.append("Parakeet speech model") }
+        if sherpaLibraryPath(modelsRoot: modelsRoot) == nil {
+            missing.append(l10n.string("voice.runtime", table: .app))
+        }
+        switch engine {
+        case .parakeet:
+            if parakeetDirectory(modelsRoot: modelsRoot) == nil {
+                missing.append(l10n.string("voice.parakeet", table: .app))
+            }
+        case .qwen3ASR:
+            if qwen3ASRDirectory(modelsRoot: modelsRoot) == nil {
+                missing.append(l10n.string("voice.qwen3ASR", table: .app))
+            }
+        case .fluidVoice:
+            if !VoiceEngineKind.hasFluidModel {
+                missing.append(l10n.string("voice.fluidVoice", table: .app))
+            }
+        case .appleSpeechAnalyzer:
+            break
+        }
         let vad = modelsRoot.appendingPathComponent("voice/silero_vad_v5.onnx")
-        if !FileManager.default.fileExists(atPath: vad.path) { missing.append("voice detector") }
-        if engine == .fluidVoice, !VoiceEngineKind.hasFluidModel { missing.append(fluidModel) }
+        if !FileManager.default.fileExists(atPath: vad.path) {
+            missing.append(l10n.string("voice.detector", table: .app))
+        }
         return missing
     }
 
-    private static let fluidModel = "FluidVoice speech model"
-    private static let missingPrefix = "Voice off: "
-
     /// The parts are installed now: take the message about them down.
     static func clearMissing(_ snapshot: inout SessionSnapshot) {
-        guard snapshot.statusText?.hasPrefix(missingPrefix) == true else { return }
+        guard snapshot.isVoiceMissingError else { return }
         snapshot.statusText = nil
         snapshot.statusIsError = false
     }
 
-    static func missingMessage(_ parts: [String]) -> String {
+    static func missingMessage(_ parts: [String], l10n: L10n = .english) -> String {
         // Skyfall reads that one and never downloads it.
-        if parts == [fluidModel] {
-            return "\(missingPrefix)no speech model from FluidVoice. Download Parakeet in FluidVoice, or choose another engine in Settings › Voice"
-        }
-        let list = ListFormatter.localizedString(byJoining: parts.filter { $0 != fluidModel })
-        return "\(missingPrefix)\(list) not installed. Download in Settings › Models"
+        let fluidModel = l10n.string("voice.fluidVoice", table: .app)
+        if parts == [fluidModel] { return l10n.string("voice.missing.fluidVoice", table: .app) }
+        return l10n.format("voice.missing", table: .app, l10n.joinList(parts.filter { $0 != fluidModel }))
     }
 
     // MARK: Event hook
@@ -78,19 +96,31 @@ final class VoiceHealth {
     /// Adjust the status line after `event` was applied to `snapshot`.
     func process(
         _ event: SessionEvent, snapshot: inout SessionSnapshot, modelsRoot: URL,
-        engine: VoiceEngineKind = .parakeet, now: Date = Date()
+        engine: VoiceEngineKind = .parakeet, holdToTalk: Bool = false, now: Date = Date()
     ) {
         switch event {
-        case .error:
+        case .error where snapshot.isVoiceMissingError, .voiceFailed where snapshot.isVoiceMissingError:
             // The session's own error for a missing stack is terse; replace
             // it with what is missing and where to get it.
-            let missing = Self.missingVoiceParts(modelsRoot: modelsRoot, engine: engine)
-            if !missing.isEmpty {
-                snapshot.statusText = Self.missingMessage(missing)
-                snapshot.statusIsError = true
+            let missing = Self.missingVoiceParts(modelsRoot: modelsRoot, engine: engine, l10n: l10n)
+            guard !missing.isEmpty else {
+                snapshot.isVoiceMissingError = false
+                return
             }
+            snapshot.statusText = Self.missingMessage(missing, l10n: l10n)
+            snapshot.statusIsError = true
+            snapshot.isVoiceMissingError = true
+        case .requestStarted:
+            // It took the warning down: say it again if there is still no sound.
+            shownWarning = nil
+            silentSince = nil
         case let .inputLevel(level):
-            trackSilence(level: level, snapshot: &snapshot, now: now)
+            // While the talk key is up the session reports no level at all.
+            if holdToTalk, !snapshot.holdingToTalk {
+                silentSince = nil
+            } else {
+                trackSilence(level: level, snapshot: &snapshot, now: now)
+            }
         case let .state(state):
             if state == .micMuted {
                 clearWarning(&snapshot)
@@ -115,11 +145,15 @@ final class VoiceHealth {
         let since = silentSince ?? now
         silentSince = since
         guard shownWarning == nil, now.timeIntervalSince(since) >= silenceWindow else { return }
-        // Never cover another error (a missing model, a failed request).
-        if snapshot.statusIsError { return }
-        let warning = Self.silenceMessage()
+        // Never cover another error (a missing model, a failed request), unless
+        // it is of a request whose card has gone.
+        let isOver = snapshot.response == .failed && !snapshot.errorIsAboutVoice && !snapshot.isActive(now: now)
+        if snapshot.statusIsError, !isOver { return }
+        let warning = Self.silenceMessage(l10n: l10n)
         snapshot.statusText = warning
         snapshot.statusIsError = true
+        snapshot.errorIsAboutVoice = true
+        snapshot.noticesHidden = false
         shownWarning = warning
     }
 
@@ -134,16 +168,16 @@ final class VoiceHealth {
 
     /// "No sound from <device>": with the lid closed (no built-in display
     /// active) and a built-in default input, say so — that microphone is off.
-    static func silenceMessage() -> String {
+    static func silenceMessage(l10n: L10n = .english) -> String {
         // Without the chosen one Skyfall listens to the system's.
         let device = VoiceSettings().inputDevice.flatMap(AVCaptureDevice.init(uniqueID:))
             ?? AVCaptureDevice.default(for: .audio)
-        let name = device?.localizedName ?? "the microphone"
+        let name = device?.localizedName ?? l10n.string("voice.microphone", table: .app)
         let builtInInput = device?.transportType == Int32(bitPattern: kAudioDeviceTransportTypeBuiltIn)
         if builtInInput && !builtInDisplayActive() {
-            return "No sound: \(name) is off with the lid closed. Choose another one in Settings › Voice."
+            return l10n.format("voice.lidClosed", table: .app, name)
         }
-        return "No sound from \(name). Check it in Settings › Voice."
+        return l10n.format("voice.silence", table: .app, name)
     }
 
     private static func builtInDisplayActive() -> Bool {

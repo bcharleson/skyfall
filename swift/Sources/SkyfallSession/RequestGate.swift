@@ -20,7 +20,8 @@ enum RequestGate {
     static let fillers: [[String]] = [
         ["and", "then"], ["that", "s"], ["let", "s"], ["all", "right"],
         ["okay"], ["ok"], ["yeah"], ["yes"], ["no"], ["um"], ["uh"], ["hmm"],
-        ["mm"], ["so"], ["well"], ["alright"],
+        ["mm"], ["so"], ["well"], ["alright"], ["mhm"], ["ah"], ["oh"], ["er"], ["erm"],
+        ["thank", "you"], ["thanks"], ["谢谢"], ["謝謝"],
         // Not "right" here: it opens real commands ("right click the file",
         // "right arrow"). It is a filler only as its own sentence ("Right.",
         // "Right, delete it") - see `acknowledgedRight`.
@@ -29,11 +30,9 @@ enum RequestGate {
     /// A yes/no answer to a pending confirmation or ask.
     /// Single-word affirmations and negations only — multi-word phrases like
     /// "go ahead" are handled separately in the confirmation path.
-    static let answerWords: Set<String> = [
-        "yes", "yeah", "yep", "yup", "no", "nope", "nah",
-        "ok", "okay", "sure", "confirm", "confirmed", "approve", "approved",
-        "correct",
-    ]
+    static let answerWords = Language.all.reduce(into: Set<String>()) {
+        $0.formUnion($1.answers.yes.union($1.answers.no))
+    }
 
     /// Words a final can end on and still be mid-phrase ("Show me", "And
     /// then", "Open the"). Particles that can legitimately end a request
@@ -85,6 +84,9 @@ enum RequestGate {
         return after.drop(while: { $0.isWhitespace || $0.isPunctuation })
     }
 
+    /// "嗯": what a recognizer for Chinese writes for a hum, and for some noises.
+    private static func isHum(_ word: String) -> Bool { word.allSatisfy { "嗯啊哦噢喔呃额額唉哎欸诶呀".contains($0) } }
+
     /// Only fillers: every word is an acknowledgement or hesitation.
     static func isFiller(_ text: String) -> Bool {
         let rest = stripPreamble(text)
@@ -95,7 +97,7 @@ enum RequestGate {
         while index < toks.count, let phrase = fillerAt(toks, index) {
             index += phrase.count
         }
-        return index == toks.count
+        return index == toks.count || toks[index...].allSatisfy(isHum)
     }
 
     /// A leading filler opens a longer utterance ("Okay. Let's open the
@@ -155,7 +157,7 @@ enum RequestGate {
             .contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters))
     }
 
-    private static let negativeWords: Set<String> = ["no", "nope", "nah", "cancel", "dont"]
+    private static let negativeWords = Language.all.reduce(into: Set(["cancel", "dont"])) { $0.formUnion($1.answers.no) }
     /// Tokens of "don't", "do not", "never mind" and "not now".
     private static let negativePairs = [["don", "t"], ["do", "not"], ["never", "mind"], ["not", "now"]]
 
@@ -178,6 +180,7 @@ enum RequestGate {
     /// so "stop the music" and "don't stop" are none. The recognizer writes
     /// "Stop.", so this must not compare the text itself.
     static func isStop(_ text: String) -> Bool {
+        if Language.isStop(text) { return true }
         let toks = tokens(text)
         var index = 0
         var stops = false

@@ -36,8 +36,8 @@ public enum Command: Sendable, Equatable {
     case type(text: String)
     /// Quit, exit, or close with an optional app name ("quit calculator").
     case quitApp(name: String)
-    /// Close the front window ("close window").
-    case closeWindow
+    /// Close the front window, optionally only when its app matches the name.
+    case closeWindow(name: String?)
     /// Open another window of the front app ("open a new window").
     case newWindow
     /// App names to resolve, left to right ("open calculator and mail").
@@ -95,6 +95,7 @@ public func parseRequest(_ text: String) -> InstantParse? {
     let trimmed = withoutPoliteOpening(text)
     guard !trimmed.isEmpty else { return nil }
     let lowered = normalizeGrammarText(trimmed)
+    if let target = Language.pointTarget(lowered) { return .single(.point(target: target)) }
     if let url = parseOpenURL(trimmed) {
         return .single(.openURL(url: url.url, browser: url.browser))
     }
@@ -132,7 +133,26 @@ public func parseRequest(_ text: String) -> InstantParse? {
         }
         if ok { return .compound(commands) }
     }
-    return nil
+    return parseVerbLast(trimmed)
+}
+
+/// Open and quit requests with the name before the verb, as in Korean.
+private func parseVerbLast(_ text: String) -> InstantParse? {
+    guard let request = Language.appRequest(in: text) else { return nil }
+    switch request.verb {
+    case .open: return .openList(names: [request.name])
+    case .quit: return .single(.quitApp(name: request.name))
+    case .turnOn, .turnOff:
+        let name = Language.withoutParticle(request.name) ?? request.name
+        let names = [request.name, name, Language.withoutKind(name)].compactMap { $0 }
+        if let app = names.lazy.compactMap({ AppIndex.shared.namedOrBegins($0) }).first {
+            let name = app.name.lowercased()
+            return request.verb == .turnOn ? .openList(names: [name]) : .single(.quitApp(name: name))
+        }
+        // Opening the wrong app does no harm, quitting it does.
+        guard request.verb == .turnOn, names.contains(where: { AppIndex.shared.soundsLike($0) != nil }) else { return nil }
+        return .openList(names: [request.name])
+    }
 }
 
 private func normalizeGrammarText(_ text: String) -> String {
@@ -217,6 +237,21 @@ private let quitFrontPhrases = phrases(
     ["quit ", "exit ", "close "].flatMap { verb in thisOne.map { verb + $0 } }, ["app", "application"]
 ).union(["quit", "exit"])
 
+/// The app in "close this [app] window". The caller only acts when this name
+/// matches the front app; phrases about other windows stay with the planner.
+private func namedWindowApp(_ lowered: String) -> String? {
+    guard lowered.hasPrefix("close "), lowered.hasSuffix(" window") else { return nil }
+    var name = String(lowered.dropFirst("close ".count).dropLast(" window".count))
+        .trimmingCharacters(in: .whitespaces)
+    for determiner in ["the current ", "this ", "that ", "the ", "current "] {
+        if name.hasPrefix(determiner) {
+            name = String(name.dropFirst(determiner.count)).trimmingCharacters(in: .whitespaces)
+            break
+        }
+    }
+    return name.isEmpty ? nil : name
+}
+
 private func parseCommand(_ lowered: String, original: String) -> Command? {
     // Session control.
     switch lowered {
@@ -224,7 +259,7 @@ private func parseCommand(_ lowered: String, original: String) -> Command? {
          "wait", "never mind", "nevermind", "forget it":
         return .sessionControl(verb: String(lowered.split(separator: " ").first ?? "stop"))
     default:
-        break
+        if Language.isStop(lowered) { return .sessionControl(verb: "stop") }
     }
 
     // Repeat the last scroll.
@@ -285,7 +320,8 @@ private func parseCommand(_ lowered: String, original: String) -> Command? {
 
     // Windows / quit / exit / close <app>.
     if newWindowPhrases.contains(lowered) { return .newWindow }
-    if closeWindowPhrases.contains(lowered) { return .closeWindow }
+    if closeWindowPhrases.contains(lowered) { return .closeWindow(name: nil) }
+    if let name = namedWindowApp(lowered) { return .closeWindow(name: name) }
     if quitFrontPhrases.contains(lowered) { return .quitApp(name: "") }
     for prefix in ["quit ", "exit ", "close "] {
         if lowered.hasPrefix(prefix) {

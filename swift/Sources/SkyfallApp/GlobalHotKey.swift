@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import SkyfallL10n
 
 /// The shortcut that opens the text field from any app. While it is set, no
 /// other app gets that key, so it can be changed or turned off.
@@ -14,12 +15,14 @@ enum TypeShortcut: String, CaseIterable {
 
     func save(in defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.defaultsKey) }
 
-    var title: String {
+    var title: String { title(l10n: .english) }
+
+    func title(l10n: L10n) -> String {
         switch self {
-        case .controlSpace: "⌃Space"
-        case .controlShiftSpace: "⌃⇧Space"
-        case .commandShiftSpace: "⇧⌘Space"
-        case .off: "Off"
+        case .controlSpace: l10n.string("shortcuts.control", table: .settings)
+        case .controlShiftSpace: l10n.string("shortcuts.controlShift", table: .settings)
+        case .commandShiftSpace: l10n.string("shortcuts.commandShift", table: .settings)
+        case .off: l10n.string("off", table: .settings)
         }
     }
 
@@ -32,7 +35,9 @@ enum TypeShortcut: String, CaseIterable {
         }
     }
 
-    @MainActor func hotKey(_ pressed: @escaping () -> Void) -> GlobalHotKey? {
+    @MainActor func hotKey(
+        l10n: L10n = .english, released: (() -> Void)? = nil, _ pressed: @escaping () -> Void
+    ) -> GlobalHotKey? {
         let modifiers: Int
         switch self {
         case .controlSpace: modifiers = controlKey
@@ -40,7 +45,10 @@ enum TypeShortcut: String, CaseIterable {
         case .commandShiftSpace: modifiers = cmdKey | shiftKey
         case .off: return nil
         }
-        return GlobalHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(modifiers), pressed: pressed)
+        return GlobalHotKey(
+            keyCode: UInt32(kVK_Space), modifiers: UInt32(modifiers),
+            l10n: l10n, released: released, pressed: pressed
+        )
     }
 }
 
@@ -53,43 +61,72 @@ final class GlobalHotKey {
 
     let id: EventHotKeyID
     private let pressed: () -> Void
+    private let released: (() -> Void)?
     // Written once in init and read in deinit.
     nonisolated(unsafe) private var hotKey: EventHotKeyRef?
     nonisolated(unsafe) private var handler: EventHandlerRef?
 
     /// nil when the system refuses the shortcut.
-    init?(keyCode: UInt32, modifiers: UInt32, pressed: @escaping () -> Void) {
+    init?(
+        keyCode: UInt32, modifiers: UInt32, l10n: L10n = .english,
+        released: (() -> Void)? = nil, pressed: @escaping () -> Void
+    ) {
         Self.lastId += 1
         id = EventHotKeyID(signature: Self.signature, id: Self.lastId)
         self.pressed = pressed
-        var type = EventTypeSpec(
+        self.released = released
+        var types = [EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)
-        )
-        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
-            guard let event, let context else { return OSStatus(eventNotHandledErr) }
-            var id = EventHotKeyID()
-            let status = GetEventParameter(
-                event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                nil, MemoryLayout<EventHotKeyID>.size, nil, &id
-            )
-            guard status == noErr else { return status }
-            let (signature, number) = (id.signature, id.id)
-            let owner = Unmanaged<GlobalHotKey>.fromOpaque(context).takeUnretainedValue()
-            // The application's events arrive on the main thread.
-            return MainActor.assumeIsolated {
-                guard signature == owner.id.signature, number == owner.id.id else {
-                    return OSStatus(eventNotHandledErr)
+        )]
+        if released != nil {
+            types.append(EventTypeSpec(
+                eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)
+            ))
+        }
+        let installed = types.withUnsafeBufferPointer { eventTypes in
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+                guard let event, let context else { return OSStatus(eventNotHandledErr) }
+                var id = EventHotKeyID()
+                let status = GetEventParameter(
+                    event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                    nil, MemoryLayout<EventHotKeyID>.size, nil, &id
+                )
+                guard status == noErr else { return status }
+                let (signature, number) = (id.signature, id.id)
+                let owner = Unmanaged<GlobalHotKey>.fromOpaque(context).takeUnretainedValue()
+                // The application's events arrive on the main thread.
+                return MainActor.assumeIsolated {
+                    guard signature == owner.id.signature, number == owner.id.id else {
+                        return OSStatus(eventNotHandledErr)
+                    }
+                    if GetEventKind(event) == UInt32(kEventHotKeyReleased) {
+                        owner.released?()
+                    } else {
+                        owner.pressed()
+                    }
+                    return noErr
                 }
-                owner.pressed()
-                return noErr
-            }
-        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler)
+            }, eventTypes.count, eventTypes.baseAddress,
+            Unmanaged.passUnretained(self).toOpaque(), &handler
+            )
+        }
         guard installed == noErr,
             RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &hotKey) == noErr
         else {
-            NSLog("Skyfall: the shortcut for typing a request is not available")
+            NSLog("%@", l10n.string("shortcuts.unavailable", table: .settings))
             return nil
         }
+    }
+
+    /// Option-Space starts and stops the voice stream without sending either
+    /// key to the app in front.
+    static func holdToTalk(
+        l10n: L10n = .english, released: @escaping () -> Void, pressed: @escaping () -> Void
+    ) -> GlobalHotKey? {
+        GlobalHotKey(
+            keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey),
+            l10n: l10n, released: released, pressed: pressed
+        )
     }
 
     deinit {

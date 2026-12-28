@@ -252,6 +252,44 @@ import Testing
         #expect(count == 1)
     }
 
+    @Test func holdToTalkReceivesBothEdgesAndIgnoresOtherHotKeys() throws {
+        _ = NSApplication.shared
+        var presses = 0
+        var releases = 0
+        let key = try #require(GlobalHotKey.holdToTalk(
+            released: { releases += 1 }, pressed: { presses += 1 }
+        ))
+
+        func send(_ kind: UInt32, id: EventHotKeyID) {
+            var event: EventRef?
+            CreateEvent(
+                nil, OSType(kEventClassKeyboard), kind, 0,
+                EventAttributes(kEventAttributeNone), &event
+            )
+            guard let event else { return }
+            var id = id
+            SetEventParameter(
+                event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                MemoryLayout<EventHotKeyID>.size, &id
+            )
+            SendEventToEventTarget(event, GetApplicationEventTarget())
+            ReleaseEvent(event)
+        }
+
+        send(UInt32(kEventHotKeyPressed), id: key.id)
+        #expect(presses == 1)
+        #expect(releases == 0)
+        send(UInt32(kEventHotKeyReleased), id: key.id)
+        #expect(presses == 1)
+        #expect(releases == 1)
+
+        let unrelated = EventHotKeyID(signature: key.id.signature, id: key.id.id + 1000)
+        send(UInt32(kEventHotKeyPressed), id: unrelated)
+        send(UInt32(kEventHotKeyReleased), id: unrelated)
+        #expect(presses == 1)
+        #expect(releases == 1)
+    }
+
     @Test func theShortcutCanBeChangedOrTurnedOff() {
         let suite = NSTemporaryDirectory() + "skyfall.shortcut.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -301,5 +339,27 @@ import Testing
 
     @Test func theFieldTakesKeysWhileAnAlertIsOpen() {
         #expect(field().0.panel.worksWhenModal)
+    }
+
+    @Test("A click on the folded bar gives the microphone back once the typed request is over")
+    func microphoneAfterATypedRequest() {
+        var typing = TypingMode(isOn: true, restoresMic: true, submitted: true)
+        let running: [SessionEvent] = [.requestStarted(id: "1", text: "Open Mail")]
+        let done = snapshot(running + [.responseDone(.completed)])
+        #expect(!typing.givesMicBack(snapshot(running), fieldIsEmpty: true))
+        #expect(typing.givesMicBack(done, fieldIsEmpty: true))
+        // The next request is being typed.
+        #expect(!typing.givesMicBack(done, fieldIsEmpty: false))
+        // A question waits for its answer, which may be typed.
+        let question = ProposedAction(kind: .ask, p: nil, needsConfirmation: false, stage: .rule, question: "Which one?")
+        var asking = snapshot(running + [.proposedAction(question), .responseDone(.completed)])
+        #expect(!typing.givesMicBack(asking, fieldIsEmpty: true))
+        asking.responseDoneAt = Date(timeIntervalSinceNow: -60)
+        #expect(typing.givesMicBack(asking, fieldIsEmpty: true))
+        // Handed over, and the result is still that of the request before.
+        typing.sent = true
+        #expect(!typing.givesMicBack(done, fieldIsEmpty: true))
+        // Nobody turned it off with that click.
+        #expect(!TypingMode(isOn: true, submitted: true).givesMicBack(done, fieldIsEmpty: true))
     }
 }

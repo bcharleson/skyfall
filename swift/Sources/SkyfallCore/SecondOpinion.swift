@@ -1,10 +1,9 @@
 import Foundation
 
 // ---------------------------------------------------------------------------
-// SecondOpinion — the local model looks at a step before it is done
+// SecondOpinion — the local model looks at a coding agent's step
 //
-// Steps of coding agents, and clicks of the person's own requests on a control
-// that Skyfall picked. The rules decide first. Only a step they let through is shown
+// The rules in AgentSteps decide first. Only a step they let through is shown
 // to the model, and all it can do is have the person asked. It approves
 // nothing: what is on the screen could talk it into anything.
 // ---------------------------------------------------------------------------
@@ -44,7 +43,7 @@ public func agentStepContext(
             ? "Click \(roleWords(element.role)) \u{201C}\(element.label)\u{201D}" : "Choose \u{201C}\(element.shownName)\u{201D}"
     case .type(let text, let into):
         control = into
-        let shown = into?.role == SECURE_TEXT_ROLE ? "a password" : "\u{201C}\(text)\u{201D}"
+        let shown = into.map(isSecret) == true ? "a password" : "\u{201C}\(text)\u{201D}"
         step = "Type \(shown)" + (into.map { " in \u{201C}\($0.label)\u{201D}" } ?? "")
     case .openURL(let url, _):
         step = "Open \(url)"

@@ -150,14 +150,16 @@ public func currentUnnamedField(_ field: Element) -> Element? {
 
 /// Apps a coding agent must not work through Skyfall: a terminal or a script
 /// editor would let it run what its own sandbox forbids, and System Settings
-/// could give it permissions.
+/// could give it permissions. In a code editor it asks for each step instead:
+/// see `runsCode`.
 public func isOffLimitsForAgents(name: String?, bundleId: String?) -> Bool {
-    if isTerminalApp(name) || keepsSecrets(name: name, bundleId: bundleId)
+    if isTerminalApp(name, bundleId: bundleId) || keepsSecrets(name: name, bundleId: bundleId)
         || SystemPrompts.owns(bundleId: bundleId, name: name) { return true }
     let id = bundleId?.lowercased() ?? "", name = name?.lowercased() ?? ""
-    return ["com.apple.systempreferences", "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
-        "com.mitchellh.ghostty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby"].contains(id)
-        || ["ghostty", "wezterm", "hyper", "tabby", "script editor", "automator", "shortcuts", "system settings"]
+    return [
+        "com.apple.systempreferences", "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
+    ].contains(id)
+        || ["script editor", "automator", "shortcuts", "system settings"]
             .contains(name)
 }
 
@@ -165,16 +167,16 @@ public func isOffLimitsForAgents(name: String?, bundleId: String?) -> Bool {
 /// from Freefall (see THIRD_PARTY_NOTICES.md); they find a renamed app too.
 public func keepsSecrets(name: String?, bundleId: String?) -> Bool {
     let id = bundleId?.lowercased() ?? "", name = name?.lowercased() ?? ""
-    return passwordManagerIds.contains(id)
+    return passwordManagerIds.contains(id) || id.hasPrefix("com.markmcguill.strongbox.")
         || ["1password", "bitwarden", "keychain", "passwords", "lastpass", "dashlane", "keepass", "enpass",
-            "proton pass", "protonpass"].contains { name.contains($0) }
+            "proton pass", "protonpass", "strongbox"].contains { name.contains($0) }
 }
 
 private let passwordManagerIds: Set<String> = [
     "com.apple.passwords", "com.apple.keychainaccess", "com.1password.1password", "com.agilebits.onepassword7",
     "com.agilebits.onepassword-osx", "com.bitwarden.desktop", "org.keepassxc.keepassxc",
     "com.dashlane.dashlanephonefinal", "com.dashlane.dashlane", "com.lastpass.lastpass",
-    "me.proton.pass.electron", "ch.protonmail.pass",
+    "me.proton.pass.electron", "ch.protonmail.pass", "com.markmcguill.strongbox",
 ]
 
 /// What only holds other controls: its name says little, and it does nothing.

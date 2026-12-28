@@ -75,10 +75,10 @@ private func isValidHost(_ host: String) -> Bool {
     if host.contains("..") || host.hasPrefix(".") || host.hasSuffix(".") { return false }
     let labels = host.split(separator: ".")
     guard labels.count >= 2 else { return false }
+    if labels.count == 4, labels.allSatisfy({ UInt8($0) != nil }) { return true }
     let tld = labels.last!.lowercased()
-    // All numbers is an IP address or no address at all ("2.10").
-    if tld.allSatisfy(\.isNumber) { return labels.count == 4 && labels.allSatisfy { UInt8($0) != nil } }
-    guard !fileEndings.contains(tld) else { return false }
+    // All numbers is no address ("2.10"), except for the IP addresses above.
+    guard Int(tld) == nil, !fileEndings.contains(tld) else { return false }
     guard validTLDs.contains(tld) || tld.count >= 2 else { return false }
     return labels.allSatisfy { label in
         !label.isEmpty && label.count <= 63
@@ -181,7 +181,7 @@ public func parseOpenURL(_ text: String) -> OpenURLRequest? {
     return nil
 }
 
-private let browserEnding = #"\s(?:in|on|using)\s+(?:google chrome|safari|chrome|firefox|brave|edge|arc)$"#
+private let browserEnding = #"\s(?:in|on|using)\s+(?:google chrome|safari|chrome|firefox|brave|edge|arc|ardia)$"#
 /// "localhost:3000/a" or "192.168.1.1", without a scheme.
 private let localAddress = #"^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?=$|[:/?#])"#
 

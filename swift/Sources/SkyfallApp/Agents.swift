@@ -1,5 +1,6 @@
 import AppKit
 import SkyfallCore
+import SkyfallL10n
 import SkyfallSession
 import SwiftUI
 
@@ -26,19 +27,30 @@ struct ConnectedAgent: Identifiable, Equatable {
     var folder: String?
     /// What its calls carry; nil when it sent none.
     var session: String?
-    var since = Date()
     var requests = 0
     var lastRequest: Date?
 
-    var use: String {
-        guard let lastRequest else { return "Not used yet" }
-        return "\(requests) request\(requests == 1 ? "" : "s"), last at \(lastRequest.formatted(date: .omitted, time: .shortened))"
+    var use: String { use(l10n: .english) }
+
+    func use(l10n: L10n) -> String {
+        guard let lastRequest else { return l10n.string("agents.unused", table: .settings) }
+        let time = lastRequest.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: l10n.locale))
+        return l10n.format(
+            requests == 1 ? "agents.request" : "agents.requests", table: .settings, requests, time
+        )
     }
 }
 
 @MainActor
 final class AgentsModel: ObservableObject {
     static let kept = 8
+    var l10n: L10n
+    let connector: AgentConnector
+
+    init(l10n: L10n = .english, connector: AgentConnector? = nil) {
+        self.l10n = l10n
+        self.connector = connector ?? AgentConnector()
+    }
 
     @Published var connected: [ConnectedAgent] = []
 
@@ -50,11 +62,13 @@ final class AgentsModel: ObservableObject {
     var working: AgentActivity? { activity.first { $0.state == .running } }
 
     /// Who is there, in a few words; nil when nobody is.
-    var presence: String? {
+    var presence: String? { presence(l10n: l10n) }
+
+    func presence(l10n: L10n) -> String? {
         switch connected.count {
         case 0: nil
-        case 1: "\(connected[0].client) is connected"
-        default: "\(connected.count) agents are connected"
+        case 1: l10n.format("agents.connected", table: .settings, connected[0].client)
+        default: l10n.format("agents.connectedCount", table: .settings, connected.count)
         }
     }
 
@@ -67,8 +81,9 @@ final class AgentsModel: ObservableObject {
             return
         }
         guard server == nil else { return }
-        let new = AgentServer { [weak self] call in
-            await self?.handle(call, answer: answer) ?? AgentReply("Skyfall is closing.", isError: true)
+        let new = AgentServer { [weak self, l10n] call in
+            await self?.handle(call, answer: answer)
+                ?? AgentReply(l10n.string("agents.closing", table: .settings), isError: true)
         }
         failed = !new.start()
         server = failed ? nil : new
@@ -94,7 +109,7 @@ final class AgentsModel: ObservableObject {
             connected[index].lastRequest = Date()
         }
         guard call.tool != .stop else { return await answer(call) }
-        let entry = AgentActivity(client: call.client, what: Self.words(for: call))
+        let entry = AgentActivity(client: call.client, what: words(for: call))
         activity = [entry] + activity.prefix(Self.kept - 1)
         let reply = await answer(call)
         if let index = activity.firstIndex(where: { $0.id == entry.id }) {
@@ -105,38 +120,38 @@ final class AgentsModel: ObservableObject {
     }
 
     /// Until it is known what the control is called.
-    private static func words(for call: AgentCall) -> String {
+    private func words(for call: AgentCall) -> String {
         switch call.tool {
-        case .look: "Read \(call.app.map { String($0.prefix(40)) } ?? "the screen")"
-        case .click: "Click"
-        case .type: "Type"
-        case .press: "Press a key"
-        case .scroll: "Scroll"
-        case .drag: "Draw"
-        case .screenshot: "Take a picture of \(call.app.map { String($0.prefix(40)) } ?? "the app in front")"
-        case .open: "Open \((call.app ?? call.url ?? "").prefix(60))"
+        case .look:
+            l10n.format(
+                "agents.read", table: .settings,
+                call.app.map { String($0.prefix(40)) } ?? l10n.string("agents.screen", table: .settings)
+            )
+        case .click: l10n.string("action.click", table: .settings)
+        case .type: l10n.string("agents.type", table: .settings)
+        case .press: l10n.string("agents.press", table: .settings)
+        case .scroll: l10n.string("agents.scroll", table: .settings)
+        case .drag: l10n.string("action.draw", table: .settings)
+        case .screenshot:
+            l10n.format(
+                "agents.screenshot", table: .settings,
+                call.app.map { String($0.prefix(40)) } ?? l10n.string("agents.front", table: .settings)
+            )
+        case .open: l10n.format("agents.open", table: .settings, String((call.app ?? call.url ?? "").prefix(60)))
         case .stop, .connect: ""
         }
     }
 }
 
-/// How an agent is told about Skyfall.
-enum AgentSetup: String, CaseIterable {
-    case claudeCode, other
-
-    var title: String { self == .claudeCode ? "Claude Code" : "Other agents" }
-
-    var hint: String {
-        self == .claudeCode
-            ? "Run this once in Terminal, then start a new session."
-            : "Add this to the agent\u{2019}s MCP settings."
-    }
+/// What tells an agent about Skyfall: a command for Terminal, or JSON.
+enum AgentSetup {
+    case claudeCode, codex, other
 
     func text(executable: String) -> String {
         switch self {
-        case .claudeCode:
+        case .claudeCode, .codex:
             let quoted = "'" + executable.replacingOccurrences(of: "'", with: "'\\''") + "'"
-            return "claude mcp add --scope user skyfall -- \(quoted) --mcp"
+            return (self == .codex ? "codex mcp add" : "claude mcp add --scope user") + " skyfall -- \(quoted) --mcp"
         case .other:
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -153,28 +168,34 @@ enum AgentSetup: String, CaseIterable {
 }
 
 struct AgentsSections: View {
+    @Environment(\.l10n) private var l10n
     @Binding var agents: AgentSettings
     @ObservedObject var model: AgentsModel
-    var executable = Bundle.main.executablePath ?? "Skyfall"
-
-    @State private var setup = AgentSetup.claudeCode
-    @State private var copied = false
 
     var body: some View {
         Section {
             Toggle(isOn: $agents.isOn) {
                 SettingsRowLabel(
-                    symbol: "terminal.fill", tint: .indigo, title: "Let coding agents use Skyfall",
-                    detail: "Claude Code and other tools on this Mac can read the screen and work in apps through Skyfall."
+                    symbol: "terminal.fill", tint: .indigo, title: l10n.string("agents.allow", table: .settings),
+                    detail: l10n.string("agents.allow.detail", table: .settings)
                 )
             }
-            if agents.isOn { status }
-        }
-        if agents.isOn, !model.connected.isEmpty {
-            Section("Connected now") {
-                ForEach(model.connected) { ConnectedAgentRow(agent: $0) }
+            if agents.isOn, model.failed {
+                SettingsFootnote(l10n.string("agents.failed", table: .settings), symbol: "exclamationmark.triangle.fill")
+            }
+        } footer: {
+            if !agents.isOn {
+                SettingsFootnote(
+                    l10n.string("agents.off", table: .settings),
+                    symbol: "lock.shield")
             }
         }
+        if agents.isOn { settings }
+    }
+
+    @ViewBuilder private var settings: some View {
+        AgentListSection(
+            connector: model.connector, connected: model.connected, agents: $agents, working: model.working?.client)
         Section {
             HStack(spacing: 10) {
                 ForEach(AgentSettings.Access.allCases, id: \.self, content: card)
@@ -183,86 +204,35 @@ struct AgentsSections: View {
             .fixedSize(horizontal: false, vertical: true)
             if agents.access == .act {
                 Toggle(isOn: $agents.asksForEachApp) {
-                    Text("Ask each agent for each app")
+                    Text(l10n.string("agents.ask", table: .settings))
                     Text(agents.asksForEachApp
-                        ? "Once, until the agent disconnects. Also for apps you always allow for yourself."
-                        : "Apps you always allow for yourself are open to agents too.")
+                        ? l10n.string("agents.ask.detail", table: .settings)
+                        : l10n.string("agents.ask.off", table: .settings))
                 }
             }
             if agents.access == .act {
                 Toggle(isOn: $agents.asksSecondOpinion) {
-                    Text("Second opinion on each step")
-                    Text("The model on this Mac looks at clicks, typing and web addresses the rules let through, and has you asked when it is not sure. It can miss things and never approves anything.")
+                    Text(l10n.string("agents.review", table: .settings))
+                    Text(l10n.string("agents.review.detail", table: .settings))
                 }
             }
             Toggle(isOn: $agents.takesPictures) {
-                Text("Let agents see pictures of windows")
-                Text("Without it they get only text. A picture goes wherever the agent runs, often to a hosted model.")
+                Text(l10n.string("agents.pictures", table: .settings))
+                Text(l10n.string("agents.pictures.detail", table: .settings))
             }
         } header: {
-            Text("What agents may do")
+            Text(l10n.string("agents.access", table: .settings))
         } footer: {
             SettingsFootnote(
-                "An agent can\u{2019}t approve anything. Sending, deleting, buying and giving permissions wait for your click, even if Skyfall never asks you for your own requests. Terminals, System Settings and password apps are off limits.",
+                l10n.string("agents.note", table: .settings),
                 symbol: "lock.shield"
             )
         }
-        .disabled(!agents.isOn)
-        if agents.isOn { AgentLimitsSection(agents: $agents, connected: model.connected.map(\.client)) }
-        Section("Connect an agent") {
-            Picker("Agent", selection: $setup) {
-                ForEach(AgentSetup.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            VStack(alignment: .leading, spacing: 8) {
-                Text(setup.text(executable: executable))
-                    .font(.system(size: 11, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(.quaternary.opacity(0.6)))
-                HStack {
-                    Text(setup.hint).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc", action: copy)
-                        .controlSize(.small)
-                }
-            }
-        }
-        .disabled(!agents.isOn)
         if !model.activity.isEmpty {
-            Section("Recent") {
+            Section(l10n.string("agents.recent", table: .settings)) {
                 ForEach(model.activity) { AgentActivityRow(activity: $0) }
             }
         }
-    }
-
-    private func copy() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(setup.text(executable: executable), forType: .string)
-        copied = true
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            copied = false
-        }
-    }
-
-    private var status: some View {
-        let (color, text): (Color, String) = if model.failed {
-            (.red, "Agents can\u{2019}t connect. Turn this off and on again.")
-        } else if let working = model.working {
-            (.blue, "Working for \(working.client)")
-        } else if let presence = model.presence {
-            (.green, presence)
-        } else {
-            (.secondary, "Ready. No agent is connected.")
-        }
-        return HStack(spacing: 8) {
-            Circle().fill(color).frame(width: 8, height: 8).padding(.horizontal, 9)
-            Text(text).font(.callout).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private func card(_ access: AgentSettings.Access) -> some View {
@@ -275,9 +245,10 @@ struct AgentsSections: View {
                 AgentScene(acts: !look)
                     .frame(height: 58)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(look ? "Read the screen" : "Read and act").fontWeight(.semibold)
-                    Text(look ? "Sees window text and buttons. Clicks nothing."
-                        : "Can also click and type, when you allow it.")
+                    Text(l10n.string(look ? "agents.look" : "agents.act", table: .settings))
+                        .fontWeight(.semibold)
+                    Text(look ? l10n.string("agents.look.detail", table: .settings)
+                        : l10n.string("agents.act.detail", table: .settings))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -332,28 +303,8 @@ private struct AgentScene: View {
     }
 }
 
-private struct ConnectedAgentRow: View {
-    let agent: ConnectedAgent
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "terminal.fill").foregroundStyle(.indigo).frame(width: 16)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(agent.client).lineLimit(1)
-                // Named as a folder: "Claude Code in skyfall" reads like a
-                // misspelled Skyfall.
-                Text((agent.folder.map { "Folder \u{201C}\($0)\u{201D} \u{00B7} " } ?? "") + agent.use)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            Text("since \(agent.since.formatted(date: .omitted, time: .shortened))")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
 private struct AgentActivityRow: View {
+    @Environment(\.l10n) private var l10n
     let activity: AgentActivity
 
     var body: some View {
@@ -371,8 +322,14 @@ private struct AgentActivityRow: View {
             Text(activity.at, style: .time).font(.caption).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityValue(
-            activity.state == .running ? "Running" : activity.state == .done ? "Done" : "Not finished"
-        )
+        .accessibilityValue(stateDescription)
+    }
+
+    private var stateDescription: String {
+        switch activity.state {
+        case .running: l10n.string("agents.running", table: .settings)
+        case .done: l10n.string("agents.done", table: .settings)
+        case .failed: l10n.string("agents.unfinished", table: .settings)
+        }
     }
 }

@@ -41,7 +41,7 @@ struct Engines: AsyncParsableCommand {
         var candidates: [(name: String, load: () async throws -> (([Float]) async throws -> String))] = []
         candidates.append(("Skyfall Parakeet v3 int8", {
             let engine = try VoiceEngine(modelsRoot: URL(fileURLWithPath: models))
-            return { try await engine.transcribe($0) }
+            return { try engine.recognizer.transcribe($0) }
         }))
         for model in FluidSpeechModel.installed() {
             candidates.append((model.name, {

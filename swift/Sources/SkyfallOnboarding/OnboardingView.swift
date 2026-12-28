@@ -399,6 +399,16 @@ public struct OnboardingRootView: View {
                         state.setVoiceEngine(.qwen3ASR)
                     }
                 }
+                if !controller.lock.peelListenStack.isEmpty {
+                    voiceChoice(
+                        title: string("voice.peelListen.title"),
+                        detail: l10n.format("voice.peelListen.detail", table: .onboarding, peelListenDownloadSize),
+                        selected: state.includeVoice && state.voiceEngine == .peelListen
+                    ) {
+                        state.setIncludeVoice(true)
+                        state.setVoiceEngine(.peelListen)
+                    }
+                }
                 if state.voiceEngine == .fluidVoice || VoiceEngineKind.hasFluidModel {
                     voiceChoice(
                         title: string("voice.fluidVoice.title"),
@@ -451,6 +461,15 @@ public struct OnboardingRootView: View {
                         artifactCard(artifact)
                     }
                 }
+            } else if state.includeVoice && state.voiceEngine == .peelListen {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(string("voice.peelListen.included"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    ForEach(controller.lock.peelListenStack) { artifact in
+                        artifactCard(artifact)
+                    }
+                }
             }
 
             if selectedArtifacts.contains(where: \.gated) {
@@ -476,6 +495,10 @@ public struct OnboardingRootView: View {
 
     private func size(of artifacts: [ModelArtifact]) -> String {
         DownloadFooter.sizeLabel(artifacts.reduce(Int64(0)) { $0 + $1.bytes }, l10n: l10n)
+    }
+
+    private var peelListenDownloadSize: String {
+        size(of: controller.lock.peelListenStack)
     }
 
     private func voiceChoice(

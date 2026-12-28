@@ -26,6 +26,7 @@
 "voice.runtime" = "语音运行库";
 "voice.parakeet" = "Parakeet 语音模型";
 "voice.qwen3ASR" = "Qwen3-ASR 语音模型";
+"voice.peelListen" = "Peel Listen 语音模型";
 "voice.fluidVoice" = "FluidVoice 语音模型";
 "voice.missing.fluidVoice" = "语音已关闭，未找到 FluidVoice 的语音模型。请在 FluidVoice 中下载 Parakeet，或前往“设置”›“语音”选择其他引擎";
 "voice.detector" = "语音检测器";

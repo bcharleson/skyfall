@@ -26,6 +26,7 @@
 "voice.runtime" = "biblioteka rozpoznawania mowy";
 "voice.parakeet" = "model mowy Parakeet";
 "voice.qwen3ASR" = "model mowy Qwen3-ASR";
+"voice.peelListen" = "model mowy Peel Listen";
 "voice.fluidVoice" = "model mowy FluidVoice";
 "voice.missing.fluidVoice" = "Głos wyłączony. Brak modelu mowy z FluidVoice. Pobierz Parakeet w FluidVoice albo wybierz inny silnik w menu Ustawienia › Głos";
 "voice.detector" = "wykrywanie głosu";

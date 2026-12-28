@@ -19,6 +19,8 @@ public enum VoiceEngineKind: String, Sendable, CaseIterable {
     case parakeet
     /// Qwen3-ASR 0.6B int8 via sherpa-onnx (Mandarin, English and mixed speech).
     case qwen3ASR
+    /// Peel Listen 1 (71 MB) via sherpa-onnx, English only.
+    case peelListen
     /// The Parakeet model FluidVoice downloaded, on the Neural Engine.
     case fluidVoice
     /// Apple's on-device SpeechAnalyzer + DictationTranscriber.
@@ -28,6 +30,7 @@ public enum VoiceEngineKind: String, Sendable, CaseIterable {
         switch self {
         case .parakeet: return "Parakeet TDT 0.6B int8"
         case .qwen3ASR: return "Qwen3-ASR 0.6B int8"
+        case .peelListen: return "Peel Listen 1 int8"
         case .fluidVoice: return "FluidVoice\u{2019}s model"
         case .appleSpeechAnalyzer: return "Apple SpeechAnalyzer"
         }
@@ -36,17 +39,11 @@ public enum VoiceEngineKind: String, Sendable, CaseIterable {
     /// Whether FluidVoice left a model on this Mac that Skyfall can read.
     public static var hasFluidModel: Bool { !FluidSpeechModel.installed().isEmpty }
 
-    /// The engines to choose from: FluidVoice's only where its model is.
-    public static func choices(
-        chosen: VoiceEngineKind, hasFluidModel: Bool = Self.hasFluidModel
-    ) -> [VoiceEngineKind] {
-        allCases.filter { $0 != .fluidVoice || chosen == .fluidVoice || hasFluidModel }
-    }
-
     public var detail: String {
         switch self {
-        case .parakeet: return "Recommended · best at general commands, needs a download"
+        case .parakeet: return "Recommended · 25 European languages, needs a download"
         case .qwen3ASR: return "Mandarin, English and mixed speech · needs a download"
+        case .peelListen: return "English only · small and fast, needs a download"
         case .fluidVoice: return "Parakeet on the Neural Engine \u{B7} already on this Mac, shared with FluidVoice"
         case .appleSpeechAnalyzer: return "Best at the names of your apps · on this Mac, no extra model"
         }

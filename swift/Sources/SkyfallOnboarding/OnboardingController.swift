@@ -133,8 +133,8 @@ public final class OnboardingController {
     }
 
     /// The artifacts the user selected: the model always, voice optionally.
-    /// Apple SpeechAnalyzer needs no downloads; Parakeet and Qwen3-ASR need
-    /// their sherpa-onnx voice stacks, FluidVoice's model only what detects speech.
+    /// Apple SpeechAnalyzer needs no downloads; the others need their
+    /// sherpa-onnx voice stacks, FluidVoice's model only what detects speech.
     public func artifacts(includeVoice: Bool, engine: VoiceEngineKind = .parakeet) -> [ModelArtifact] {
         var result = lock.model
         if includeVoice {
@@ -143,6 +143,8 @@ public final class OnboardingController {
                 result += lock.voice
             case .qwen3ASR:
                 result += lock.qwen3ASRStack
+            case .peelListen:
+                result += lock.peelListenStack
             case .fluidVoice:
                 result += lock.voiceDetection
             case .appleSpeechAnalyzer:

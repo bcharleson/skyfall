@@ -20,13 +20,6 @@ import Testing
         #expect(snapshot.statusIsError)
     }
 
-    @Test("FluidVoice's model is offered only where it is, or was chosen")
-    func fluidChoice() {
-        #expect(!VoiceEngineKind.choices(chosen: .parakeet, hasFluidModel: false).contains(.fluidVoice))
-        #expect(VoiceEngineKind.choices(chosen: .parakeet, hasFluidModel: true).contains(.fluidVoice))
-        #expect(VoiceEngineKind.choices(chosen: .fluidVoice, hasFluidModel: false).contains(.fluidVoice))
-    }
-
     @Test("Skyfall does not offer to download FluidVoice's model")
     func fluidMissing() {
         let alone = VoiceHealth.missingMessage(["FluidVoice speech model"])

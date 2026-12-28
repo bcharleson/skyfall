@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import SkyfallOnboarding
+import SkyfallSession
 import XCTest
 
 // ---------------------------------------------------------------------------
@@ -602,6 +603,28 @@ final class OnboardingControllerTests: XCTestCase {
         XCTAssertEqual(subject.status(of: parakeetPkg), .notInstalled)
     }
 
+    func testPeelListenIsUsedAndRemovedWithoutTouchingParakeet() throws {
+        let artifacts = sharedVoiceArtifacts() + [
+            artifact(id: "peel", group: "peellisten", dest: "voice", archive: "peel-listen-1-71mb.tar.bz2"),
+        ]
+        let subject = try controller(artifacts)
+        let parakeet = try XCTUnwrap(subject.packages.first { $0.kind == .voice })
+        let peel = try XCTUnwrap(subject.packages.first { $0.kind == .peelListen })
+        for item in peel.artifacts { try installFake(item, manager: subject.manager) }
+        XCTAssertEqual(subject.status(of: peel), .installed)
+        // Settings offers only these, and FluidVoice's model on a Mac that has it.
+        XCTAssertEqual(
+            VoiceEngineKind.allCases.filter { $0 != .fluidVoice && subject.isReady($0) }, [.peelListen, .appleSpeechAnalyzer]
+        )
+        XCTAssertEqual(subject.usableSpeechEngine(insteadOf: .parakeet), .peelListen)
+
+        for item in parakeet.artifacts { try installFake(item, manager: subject.manager) }
+        _ = subject.remove(peel)
+        XCTAssertEqual(subject.status(of: peel), .notInstalled)
+        XCTAssertEqual(subject.status(of: parakeet), .installed)
+        XCTAssertEqual(subject.usableSpeechEngine(insteadOf: .peelListen), .parakeet)
+    }
+
     /// The shared files are part of both packages, but only the one that was
     /// started may say that it downloads.
     func testDownloadingOnePackageLeavesItsSiblingAlone() async throws {
@@ -701,6 +724,16 @@ final class OnboardingControllerTests: XCTestCase {
         XCTAssertEqual(subject.usableSpeechEngine(insteadOf: .qwen3ASR), .qwen3ASR)
         _ = subject.remove(qwen)
         XCTAssertEqual(subject.usableSpeechEngine(insteadOf: .qwen3ASR), .parakeet)
+    }
+
+    /// Its model alone is not enough: Skyfall's own voice detector finds the speech.
+    func testFluidVoicesModelIsReadyOnlyWithTheVoiceDetector() throws {
+        let subject = try controller(sharedVoiceArtifacts())
+        XCTAssertFalse(subject.isReady(.fluidVoice))
+        XCTAssertEqual(subject.usableSpeechEngine(insteadOf: .fluidVoice), .fluidVoice)
+        for item in subject.lock.voiceDetection { try installFake(item, manager: subject.manager) }
+        XCTAssertEqual(subject.isReady(.fluidVoice), VoiceEngineKind.hasFluidModel)
+        XCTAssertFalse(subject.isReady(.parakeet))
     }
 
     func testRemovingOneVoicePackageKeepsSharedFilesForInstalledSibling() throws {

@@ -33,6 +33,8 @@ private let fileEndings: Set<String> = [
 private let wellKnownSites: [String: String] = [
     "github": "https://github.com",
     "my github": "https://github.com",
+    "google": "https://www.google.com",
+    "谷歌": "https://www.google.com",
     "youtube": "https://www.youtube.com",
     "twitter": "https://x.com",
     "x": "https://x.com",
@@ -152,7 +154,11 @@ public func parseOpenURL(_ text: String) -> OpenURLRequest? {
         said = "open " + said.dropFirst(glued.verb.count)
     }
 
-    let verbs = ["open ", "go to ", "navigate to ", "visit ", "browse to ", "launch ", "pull up ", "take me to "]
+    let verbs = [
+        "open ", "go to ", "navigate to ", "visit ", "browse to ", "launch ",
+        "pull up ", "take me to ",
+        "打开", "打開", "访问", "訪問", "进入", "進入", "前往", "浏览", "瀏覽",
+    ]
     var rest = said
     var hadVerb = false
     for verb in verbs {
@@ -162,7 +168,10 @@ public func parseOpenURL(_ text: String) -> OpenURLRequest? {
         break
     }
     for prefix in ["the ", "my "] { rest = dropping(prefix: prefix, from: rest) ?? rest }
-    for suffix in [" website", " site", " homepage", " page"] {
+    for suffix in [
+        " website", " site", " homepage", " page",
+        "官方网站", "官方網站", "官网", "官網", "网站", "網站", "主页", "主頁", "首页", "首頁",
+    ] {
         guard let range = rest.range(of: suffix, options: [.caseInsensitive, .anchored, .backwards]) else { continue }
         rest = String(rest[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
     }

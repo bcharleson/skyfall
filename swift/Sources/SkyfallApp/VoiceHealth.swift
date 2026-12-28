@@ -63,6 +63,10 @@ final class VoiceHealth {
             if qwen3ASRDirectory(modelsRoot: modelsRoot) == nil {
                 missing.append(l10n.string("voice.qwen3ASR", table: .app))
             }
+        case .peelListen:
+            if peelListenDirectory(modelsRoot: modelsRoot) == nil {
+                missing.append(l10n.string("voice.peelListen", table: .app))
+            }
         case .fluidVoice:
             if !VoiceEngineKind.hasFluidModel {
                 missing.append(l10n.string("voice.fluidVoice", table: .app))

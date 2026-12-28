@@ -26,6 +26,7 @@
 "voice.runtime" = "speech runtime";
 "voice.parakeet" = "Parakeet speech model";
 "voice.qwen3ASR" = "Qwen3-ASR speech model";
+"voice.peelListen" = "Peel Listen speech model";
 "voice.fluidVoice" = "FluidVoice speech model";
 "voice.missing.fluidVoice" = "Voice off: no speech model from FluidVoice. Download Parakeet in FluidVoice, or choose another engine in Settings › Voice";
 "voice.detector" = "voice detector";

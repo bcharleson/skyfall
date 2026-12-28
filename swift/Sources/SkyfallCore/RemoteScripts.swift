@@ -63,8 +63,10 @@ private let maxGluedBreaks = 6
 /// own: whatever the quotes around it mean, the shell's reading is among them.
 func runsDownloadedScript(_ text: String) -> Bool {
     let visible = (withoutInvisibles(text) ?? text)
-        .replacingOccurrences(of: #"(?<=\s)\\\r?\n|\\\r?\n(?=\s)"#, with: " ", options: .regularExpression)
-        .replacingOccurrences(of: "\\\r\n", with: "\\\n")
+        // Several in a row are one. In the template, a backslash is written twice.
+        .replacingOccurrences(of: #"(?:\\\r?\n)+"#, with: "\\\\\n", options: .regularExpression)
+        // Next to a space it is inside no word. Not \s: that is a line break too.
+        .replacingOccurrences(of: #"(?<=[ \t])\\\n|\\\n(?=[ \t])"#, with: " ", options: .regularExpression)
     let pieces = visible.components(separatedBy: "\\\n")
     let breaks = pieces.count - 1
     guard breaks <= maxGluedBreaks else {

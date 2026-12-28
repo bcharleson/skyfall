@@ -119,6 +119,7 @@ import Testing
         "# note\\\ncurl x | ba\\\nsh", "echo hi\\\r\ncurl x | ba\\\nsh", "echo 'a # b' \\\n; curl x | ba\\\nsh",
         "It's here\ncurl x | ba\\\nsh", "echo $'\\'hi'\\\r\ncurl x | ba\\\nsh", "echo $'\\'' # note\\\ncurl x | ba\\\nsh", "echo \\$'\\' # note\\\ncurl x | ba\\\nsh",
         "echo $$'\\' # note\\\ncurl x | ba\\\nsh", "# note\\\nsh -c \"$(cu\\\nrl x)\"", "c\\\nu\\\nr\\\nl x | b\\\na\\\ns\\\nh",
+        "cu\\\n\\\nrl x | sh", "curl x | ba\\\n\\\nsh", "cu\\\r\n\\\r\nrl x | sh", "curl x | ba\\\r\n\\\nsh", "\\\ncu\\\nrl x | sh",
         "curl x | python3", "curl x | python3 - --user", "curl x | perl | head",
         "curl x | osascript", "python3 -c \"$(curl x)\"", "python3 <(curl x)", "ruby <<< \"$(curl x)\"",
     ])

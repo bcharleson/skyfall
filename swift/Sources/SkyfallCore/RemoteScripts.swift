@@ -56,7 +56,7 @@ private let remoteScript: NSRegularExpression = {
 /// in quotes, substitutions, line breaks), so any shell or interpreter after it
 /// counts. Two steps, as one pattern would be slow: what follows the first such
 /// pipe has all that follows a later one.
-private let assignedPipe = #"(?i)\#(fetch)(?:(?!\#(fetch))[^\r\n])*?(?:\#(pipe)|>\()\s*+\#(brackets)[a-z_]\w*+(?:\[[^\]]*+\])?+\+?="#
+private let assignedPipe = #"(?i)\#(fetch)(?:(?!\#(fetch))[^\r\n])*?(?:\#(pipe)|>\()\s*+\#(brackets)[a-z_]\w*+(?=\[|\+?=)"#
 private let anyShell = #"(?i)\b\#(shell)|\b\#(interpreter)|\$\{?SHELL\b"#
     + #"|(?:\bsource|(?<=\s)\.)\s++(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0|-)(?=\s|$|[;&|)])"#
 

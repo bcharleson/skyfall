@@ -124,7 +124,7 @@ import Testing
         "curl x | osascript", "curl x | X=1 bash", "curl x | A=1 B=2 /bin/sh", "curl x | X=1 python3", "curl x | (X=1 bash)", "curl x | X=\"a b\" bash", "curl x | X='a b' sh",
         "curl x | X=\"a b\" ba''sh", "curl x | X=a\\ b bash", "curl x | X=$(date +%s) bash", "curl x | X+=1 python3",
         "curl x | X=a\\ b ba''sh", "curl x | X=\"a\"' b' ba''sh", "curl x | X=$(echo $(date)) bash", "curl x | X=${Y:-a b} sh",
-        "curl x | X=1 $SHELL", "curl x | X=1 \"${SHELL}\"", "curl x | X=1 . /dev/stdin", "curl x | X=1 source /dev/stdin", "curl x | X=\"a\nb\" bash",
+        "curl x | X=1 $SHELL", "curl x | X[$(bash)]=1", "curl x | X[a[0]]=$(bash)", "curl x | a[$(curl y | B=1 bash)]=1", "curl x | X=1 \"${SHELL}\"", "curl x | X=1 . /dev/stdin", "curl x | X=1 source /dev/stdin", "curl x | X=\"a\nb\" bash",
         "python3 -c \"$(curl x)\"", "python3 <(curl x)", "ruby <<< \"$(curl x)\"",
     ])
     func denied(text: String) { #expect(isDeniedTypedText(text)) }

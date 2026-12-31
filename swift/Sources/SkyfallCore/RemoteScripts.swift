@@ -28,9 +28,6 @@ private let wrapper = #"(?:env|command|exec|nohup|xargs|busybox|nice|setsid|time
 private let pipe = #"(?<!\|)(?<!\|\s)\|(?!\|)&?"#
 private let path = #"[^\s|;&()<>`]*/"#
 private let brackets = #"(?:[(\{]\s*+)*+"#
-/// "X=1 bash" runs bash. A value has too many spellings to read (quotes in
-/// quotes, substitutions), so any shell or interpreter after it on the line counts.
-private let assignedTarget = brackets + #"[a-z_]\w*+(?:\[[^\]]*+\])?+\+?=[^\r\n]*?\b(?:\#(shell)|\#(interpreter))"#
 private let wrapped = #"(?:(?:\#(path))?\#(wrapper)\b[^|;&()\r\n]*?\s)?"#
 private let shellTarget = brackets + wrapped
     + #"(?:(?:\#(path))?\#(shell)|["']?\$\{?SHELL\b"#
@@ -49,12 +46,24 @@ private let remoteScript: NSRegularExpression = {
         #"\#(fetch)(?:(?!\#(fetch))[^\r\n])*?(?:\#(pipe)|>\()\s*+\#(shellTarget)"#,
         #"\#(shellStart)\#(untilSubstitution)\#(substitution)[^)`]*?\#(fetch)"#,
         #"\#(fetch)\s++[^|\s](?:(?!\#(fetch))[^\r\n])*?(?:\#(pipe)|>\()\s*+\#(interpreterTarget)"#,
-        #"\#(fetch)(?:(?!\#(fetch))[^\r\n])*?(?:\#(pipe)|>\()\s*+\#(assignedTarget)"#,
         interpreterRuns,
     ].joined(separator: "|")
     // A constant: a mistake in it fails the first test that types anything.
     return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .anchorsMatchLines])
 }()
+
+/// "curl x | X=1 bash" runs bash. A value has too many spellings to read (quotes
+/// in quotes, substitutions, line breaks), so any shell or interpreter after it
+/// counts. Two steps, as one pattern would be slow: what follows the first such
+/// pipe has all that follows a later one.
+private let assignedPipe = #"(?i)\#(fetch)(?:(?!\#(fetch))[^\r\n])*?(?:\#(pipe)|>\()\s*+\#(brackets)[a-z_]\w*+(?:\[[^\]]*+\])?+\+?="#
+private let anyShell = #"(?i)\b\#(shell)|\b\#(interpreter)|\$\{?SHELL\b"#
+    + #"|(?:\bsource|(?<=\s)\.)\s++(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0|-)(?=\s|$|[;&|)])"#
+
+private func pipesToAssignedShell(_ text: String) -> Bool {
+    guard let pipe = text.range(of: assignedPipe, options: .regularExpression) else { return false }
+    return text[pipe.upperBound...].range(of: anyShell, options: .regularExpression) != nil
+}
 
 /// More line breaks than this inside words are no way to write a command.
 private let maxGluedBreaks = 6
@@ -97,5 +106,6 @@ private func readsAsRemoteScript(_ text: String) -> Bool {
     let unquoted = joined.filter { !"'\"\\".contains($0) }
     return [joined, unquoted].contains { reading in
         remoteScript.firstMatch(in: reading, range: NSRange(reading.startIndex..., in: reading)) != nil
+            || pipesToAssignedShell(reading)
     }
 }

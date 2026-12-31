@@ -57,7 +57,8 @@ import Testing
 
     @Test("And in languages with other scripts", arguments: [
         "Отправить", "Удалить", "Usuń", "Kup teraz", "Zapłać", "إرسال", "حذف", "भेजें", "हटाएं", "खरीदें", "发送", "删除帐户", "購買",
-        "送信する", "削除", "보내기", "삭제하기",
+        "送信する", "削除", "보내기", "삭제하기", "إرسال الرسالة إلى الجميع", "सभी संदेश अभी हटाएं कृपया",
+        "\u{200B}送\u{200B}信\u{200B}す\u{200B}る\u{200B}メ\u{200B}ッ\u{200B}セ\u{200B}ー\u{200B}ジ",
     ])
     func otherScripts(label: String) { #expect(asks(control(label))) }
 

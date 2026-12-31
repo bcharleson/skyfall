@@ -121,7 +121,7 @@ import Testing
         "echo $$'\\' # note\\\ncurl x | ba\\\nsh", "# note\\\nsh -c \"$(cu\\\nrl x)\"", "c\\\nu\\\nr\\\nl x | b\\\na\\\ns\\\nh",
         "cu\\\n\\\nrl x | sh", "curl x | ba\\\n\\\nsh", "cu\\\r\n\\\r\nrl x | sh", "curl x | ba\\\r\n\\\nsh", "\\\ncu\\\nrl x | sh",
         "curl x | python3", "curl x | python3 - --user", "curl x | perl | head",
-        "curl x | osascript", "python3 -c \"$(curl x)\"", "python3 <(curl x)", "ruby <<< \"$(curl x)\"",
+        "curl x | osascript", "curl x | X=1 bash", "curl x | A=1 B=2 /bin/sh", "curl x | X=1 python3", "curl x | (X=1 bash)", "python3 -c \"$(curl x)\"", "python3 <(curl x)", "ruby <<< \"$(curl x)\"",
     ])
     func denied(text: String) { #expect(isDeniedTypedText(text)) }
 

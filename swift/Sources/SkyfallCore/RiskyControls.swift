@@ -9,8 +9,8 @@ import Foundation
 // on a button is not. The words are in Languages.
 // ---------------------------------------------------------------------------
 
-/// No button says more in a language whose words are found as `parts`.
-private let maxNameWithParts = 16
+/// No button has a longer word in a language whose words are found as `parts`.
+private let maxWordWithParts = 16
 
 private let actingRoles: Set<String> = ["AXButton", "AXMenuItem", "AXLink"]
 
@@ -34,12 +34,13 @@ func isRiskyTarget(_ target: String) -> Bool {
 
 private func isRiskyName(_ name: NormalizedText, isLink: Bool) -> Bool {
     // Longer names are titles of rows and cards, not what a button does.
-    guard (name.unhidden ?? name.value).split(separator: " ").count <= 6 else { return false }
+    let words = (name.unhidden ?? name.value).split(separator: " ")
+    guard words.count <= 6 else { return false }
     return (Language.all.map(\.safety.controls) + otherControls.values).contains { list in
         var list = list
         if isLink { list.openings = [] }
         // In languages without spaces a title is one long word.
-        if name.value.count > maxNameWithParts { list.parts = [] }
+        if words.contains(where: { $0.count > maxWordWithParts }) { list.parts = [] }
         return list.matches(name)
     }
 }

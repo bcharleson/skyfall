@@ -28,7 +28,9 @@ private let wrapper = #"(?:env|command|exec|nohup|xargs|busybox|nice|setsid|time
 private let pipe = #"(?<!\|)(?<!\|\s)\|(?!\|)&?"#
 private let path = #"[^\s|;&()<>`]*/"#
 private let brackets = #"(?:[(\{]\s*+)*+"#
-private let wrapped = #"(?:(?:\#(path))?\#(wrapper)\b[^|;&()\r\n]*?\s)?"#
+/// "X=1 bash" runs bash.
+private let assignments = #"(?:[a-z_]\w*+=[^\s|;&()]*+\s++)*+"#
+private let wrapped = assignments + #"(?:(?:\#(path))?\#(wrapper)\b[^|;&()\r\n]*?\s)?"#
 private let shellTarget = brackets + wrapped
     + #"(?:(?:\#(path))?\#(shell)|["']?\$\{?SHELL\b"#
     + #"|(?:source|\.)\s++(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0|-)(?=\s|$|[;&|)])"#

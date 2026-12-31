@@ -39,8 +39,12 @@ private func isRiskyName(_ name: NormalizedText, isLink: Bool) -> Bool {
     return (Language.all.map(\.safety.controls) + otherControls.values).contains { list in
         var list = list
         if isLink { list.openings = [] }
-        // In languages without spaces a title is one long word.
-        if words.contains(where: { $0.count > maxWordWithParts }) { list.parts = [] }
+        // In languages without spaces a title is one long word: `parts` count
+        // only in the others.
+        guard words.contains(where: { $0.count > maxWordWithParts }) else { return list.matches(name) }
+        let short = words.filter { $0.count <= maxWordWithParts }.joined(separator: " ")
+        if !list.parts.isEmpty, WordList(parts: list.parts, except: list.except).matches(short) { return true }
+        list.parts = []
         return list.matches(name)
     }
 }

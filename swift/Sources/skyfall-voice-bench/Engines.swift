@@ -23,6 +23,9 @@ struct Engines: AsyncParsableCommand {
     @Option(help: "Skyfall's models folder.")
     var models: String = SkyfallCore.modelRoot().path
 
+    @Option(help: "Only the models with this in their name, such as to measure the memory of one.")
+    var only: String?
+
     @Flag(help: "Print every clip with a mistake.")
     var verbose = false
 
@@ -43,12 +46,19 @@ struct Engines: AsyncParsableCommand {
             let engine = try VoiceEngine(modelsRoot: URL(fileURLWithPath: models))
             return { try engine.recognizer.transcribe($0) }
         }))
+        if peelListenDirectory(modelsRoot: URL(fileURLWithPath: models)) != nil {
+            candidates.append(("Peel Listen 1", {
+                let engine = try VoiceEngine(modelsRoot: URL(fileURLWithPath: models), model: .peelListen)
+                return { try engine.recognizer.transcribe($0) }
+            }))
+        }
         for model in FluidSpeechModel.installed() {
             candidates.append((model.name, {
                 let recognizer = try await FluidRecognizer(model: model)
                 return { try await recognizer.transcribe($0) }
             }))
         }
+        if let only { candidates.removeAll { !$0.name.localizedCaseInsensitiveContains(only) } }
         for candidate in candidates {
             let loadStarted = DispatchTime.now()
             let transcribe = try await candidate.load()

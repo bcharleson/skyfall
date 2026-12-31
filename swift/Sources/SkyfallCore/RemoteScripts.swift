@@ -29,7 +29,9 @@ private let pipe = #"(?<!\|)(?<!\|\s)\|(?!\|)&?"#
 private let path = #"[^\s|;&()<>`]*/"#
 private let brackets = #"(?:[(\{]\s*+)*+"#
 /// "X=1 bash" runs bash.
-private let assignments = #"(?:[a-z_]\w*+=[^\s|;&()]*+\s++)*+"#
+private let assignments = #"(?:\#(variable)(?:\#(quoted)|\\.|\$\([^)]*+\)|`[^`]*+`|[^\s|;&()"'\\`])*+\s++)*+"#
+private let variable = #"\b[a-z_]\w*+(?:\[[^\]]*+\])?+\+?="#
+private let quoted = #"(?:"(?:\\.|[^"\\])*+"|'[^']*+')"#
 private let wrapped = assignments + #"(?:(?:\#(path))?\#(wrapper)\b[^|;&()\r\n]*?\s)?"#
 private let shellTarget = brackets + wrapped
     + #"(?:(?:\#(path))?\#(shell)|["']?\$\{?SHELL\b"#
@@ -93,7 +95,11 @@ private func readsAsRemoteScript(_ text: String) -> Bool {
         .replacingOccurrences(of: #"\$\{?IFS\}?"#, with: " ", options: .regularExpression)
     // Quotes inside a word change nothing for a shell: b"a"sh.
     let unquoted = joined.filter { !"'\"\\".contains($0) }
-    return [joined, unquoted].contains { reading in
+    // What a variable is set to can have spaces: X="a b" b"a"sh.
+    let unset = joined.replacingOccurrences(
+        of: "(\(variable))\(quoted)", with: "$1x", options: [.regularExpression, .caseInsensitive]
+    ).filter { !"'\"\\".contains($0) }
+    return [joined, unquoted, unset].contains { reading in
         remoteScript.firstMatch(in: reading, range: NSRange(reading.startIndex..., in: reading)) != nil
     }
 }

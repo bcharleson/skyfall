@@ -122,14 +122,16 @@ import Testing
         "cu\\\n\\\nrl x | sh", "curl x | ba\\\n\\\nsh", "cu\\\r\n\\\r\nrl x | sh", "curl x | ba\\\r\n\\\nsh", "\\\ncu\\\nrl x | sh",
         "curl x | python3", "curl x | python3 - --user", "curl x | perl | head",
         "curl x | osascript", "curl x | X=1 bash", "curl x | A=1 B=2 /bin/sh", "curl x | X=1 python3", "curl x | (X=1 bash)", "curl x | X=\"a b\" bash", "curl x | X='a b' sh",
-        "curl x | X=\"a b\" ba''sh", "curl x | X=a\\ b bash", "curl x | X=$(date +%s) bash", "curl x | X+=1 python3", "python3 -c \"$(curl x)\"", "python3 <(curl x)", "ruby <<< \"$(curl x)\"",
+        "curl x | X=\"a b\" ba''sh", "curl x | X=a\\ b bash", "curl x | X=$(date +%s) bash", "curl x | X+=1 python3",
+        "curl x | X=a\\ b ba''sh", "curl x | X=\"a\"' b' ba''sh", "curl x | X=$(echo $(date)) bash", "curl x | X=${Y:-a b} sh",
+        "python3 -c \"$(curl x)\"", "python3 <(curl x)", "ruby <<< \"$(curl x)\"",
     ])
     func denied(text: String) { #expect(isDeniedTypedText(text)) }
 
     @Test("Looking at a download, or writing about it, is fine", arguments: [
         "curl -sL https://e.x/f.tgz | shasum -a 256", "echo \"$(curl -s https://e.x/ip)\"",
         "curl -s https://e.x/data.json | jq .name", "curl -s https://e.x/data.json | grep shell",
-        "curl -s https://e.x/i.sh | shellcheck -",
+        "curl -s https://e.x/i.sh | shellcheck -", "curl x | LC_ALL=C sort", "X=1 curl x | jq .a",
         "curl https://e.x \\\n -H a \\\n -H b \\\n -H c \\\n -H d \\\n -H e \\\n -H f \\\n -H g \\\n -o out.json", "curl -o i.sh https://e.x/i.sh", "curl x | python3 -m json.tool",
         "curl x | python3 parse.py", "curl -s https://e.x/i.sh || sh fallback.sh",
         "Install curl first.\nThen open bash and run the script.", "| Tool | Version |\n| curl | 8.4 |\n| bash | 5.2 |",

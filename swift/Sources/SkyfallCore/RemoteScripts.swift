@@ -28,11 +28,10 @@ private let wrapper = #"(?:env|command|exec|nohup|xargs|busybox|nice|setsid|time
 private let pipe = #"(?<!\|)(?<!\|\s)\|(?!\|)&?"#
 private let path = #"[^\s|;&()<>`]*/"#
 private let brackets = #"(?:[(\{]\s*+)*+"#
-/// "X=1 bash" runs bash.
-private let assignments = #"(?:\#(variable)(?:\#(quoted)|\\.|\$\([^)]*+\)|`[^`]*+`|[^\s|;&()"'\\`])*+\s++)*+"#
-private let variable = #"\b[a-z_]\w*+(?:\[[^\]]*+\])?+\+?="#
-private let quoted = #"(?:"(?:\\.|[^"\\])*+"|'[^']*+')"#
-private let wrapped = assignments + #"(?:(?:\#(path))?\#(wrapper)\b[^|;&()\r\n]*?\s)?"#
+/// "X=1 bash" runs bash. A value has too many spellings to read (quotes in
+/// quotes, substitutions), so any shell or interpreter after it on the line counts.
+private let assignedTarget = brackets + #"[a-z_]\w*+(?:\[[^\]]*+\])?+\+?=[^\r\n]*?\b(?:\#(shell)|\#(interpreter))"#
+private let wrapped = #"(?:(?:\#(path))?\#(wrapper)\b[^|;&()\r\n]*?\s)?"#
 private let shellTarget = brackets + wrapped
     + #"(?:(?:\#(path))?\#(shell)|["']?\$\{?SHELL\b"#
     + #"|(?:source|\.)\s++(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0|-)(?=\s|$|[;&|)])"#
@@ -50,6 +49,7 @@ private let remoteScript: NSRegularExpression = {
         #"\#(fetch)(?:(?!\#(fetch))[^\r\n])*?(?:\#(pipe)|>\()\s*+\#(shellTarget)"#,
         #"\#(shellStart)\#(untilSubstitution)\#(substitution)[^)`]*?\#(fetch)"#,
         #"\#(fetch)\s++[^|\s](?:(?!\#(fetch))[^\r\n])*?(?:\#(pipe)|>\()\s*+\#(interpreterTarget)"#,
+        #"\#(fetch)(?:(?!\#(fetch))[^\r\n])*?(?:\#(pipe)|>\()\s*+\#(assignedTarget)"#,
         interpreterRuns,
     ].joined(separator: "|")
     // A constant: a mistake in it fails the first test that types anything.
@@ -95,11 +95,7 @@ private func readsAsRemoteScript(_ text: String) -> Bool {
         .replacingOccurrences(of: #"\$\{?IFS\}?"#, with: " ", options: .regularExpression)
     // Quotes inside a word change nothing for a shell: b"a"sh.
     let unquoted = joined.filter { !"'\"\\".contains($0) }
-    // What a variable is set to can have spaces: X="a b" b"a"sh.
-    let unset = joined.replacingOccurrences(
-        of: "(\(variable))\(quoted)", with: "$1x", options: [.regularExpression, .caseInsensitive]
-    ).filter { !"'\"\\".contains($0) }
-    return [joined, unquoted, unset].contains { reading in
+    return [joined, unquoted].contains { reading in
         remoteScript.firstMatch(in: reading, range: NSRange(reading.startIndex..., in: reading)) != nil
     }
 }

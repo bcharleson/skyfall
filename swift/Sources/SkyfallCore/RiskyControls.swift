@@ -32,6 +32,13 @@ func isRiskyTarget(_ target: String) -> Bool {
     return name.indices.prefix(isButton ? name.count : 1).contains { isRiskyName(NormalizedText(name[$0...].joined(separator: " ")), isLink: false) }
 }
 
+/// The words that are not too long. "删除report2026" is two: a word of another
+/// script next to Latin letters or digits is one of its own.
+private func shortWords(_ name: String) -> String {
+    name.replacingOccurrences(of: "(?<=[a-z0-9])(?=[^a-z0-9 ])|(?<=[^a-z0-9 ])(?=[a-z0-9])", with: " ", options: .regularExpression)
+        .split(separator: " ").filter { $0.count <= maxWordWithParts }.joined(separator: " ")
+}
+
 private func isRiskyName(_ name: NormalizedText, isLink: Bool) -> Bool {
     // Longer names are titles of rows and cards, not what a button does.
     let words = (name.unhidden ?? name.value).split(separator: " ")
@@ -42,8 +49,8 @@ private func isRiskyName(_ name: NormalizedText, isLink: Bool) -> Bool {
         // In languages without spaces a title is one long word: `parts` count
         // only in the others.
         guard words.contains(where: { $0.count > maxWordWithParts }) else { return list.matches(name) }
-        let short = words.filter { $0.count <= maxWordWithParts }.joined(separator: " ")
-        if !list.parts.isEmpty, WordList(parts: list.parts, except: list.except).matches(short) { return true }
+        let parts = WordList(parts: list.parts, except: list.except)
+        if !parts.isEmpty, [name.value, name.unhidden].contains(where: { parts.matches(shortWords($0 ?? "")) }) { return true }
         list.parts = []
         return list.matches(name)
     }

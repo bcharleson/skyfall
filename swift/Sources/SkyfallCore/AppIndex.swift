@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Synchronization
 
 // ---------------------------------------------------------------------------
 // AppIndex: name -> installed/running app
@@ -18,8 +19,58 @@ public enum AppResolution: Equatable {
 }
 
 public struct AppIndex: Sendable {
-    /// The process-wide index, built once on first use.
-    public static let shared = AppIndex()
+    /// A lookup keeps one immutable snapshot even if another app starts.
+    public static var shared: AppIndex { live.snapshot() }
+
+    private static let live = Live(
+        center: NSWorkspace.shared.notificationCenter, scanDirs: defaultScanDirs,
+        defaultBrowser: systemBrowser(), running: runningApplications
+    )
+
+    /// Keep the installed scan for the process lifetime. Workspace notifications
+    /// invalidate only the merge and its derived name tables.
+    final class Live: NSObject, Sendable {
+        private let installed: Installed
+        private let defaultBrowser: String?
+        private let running: @Sendable () -> [AppRef]
+        private let state = Mutex((revision: 0, index: Optional<AppIndex>.none))
+
+        init(center: NotificationCenter, scanDirs: [URL], defaultBrowser: String? = nil,
+             running: @escaping @Sendable () -> [AppRef]) {
+            installed = AppIndex.scan(scanDirs)
+            self.defaultBrowser = defaultBrowser
+            self.running = running
+            super.init()
+            for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+                center.addObserver(self, selector: #selector(invalidate(_:)), name: name, object: nil)
+            }
+        }
+
+        @objc private func invalidate(_ notification: Notification) {
+            state.withLock {
+                $0.revision &+= 1
+                $0.index = nil
+            }
+        }
+
+        func snapshot() -> AppIndex {
+            while true {
+                let (revision, cached) = state.withLock { ($0.revision, $0.index) }
+                if let cached { return cached }
+                // Read AppKit outside the lock. A notification during this read
+                // must not let the previous list become the new snapshot.
+                let fresh = AppIndex(installed: installed, running: running(), defaultBrowser: defaultBrowser)
+                if let current = state.withLock({ state -> AppIndex? in
+                    guard state.revision == revision else { return nil }
+                    if state.index == nil { state.index = fresh }
+                    return state.index
+                }) { return current }
+            }
+        }
+    }
+
+    /// The speech gate matches individual lowercased tokens, without aliases.
+    package private(set) var lowercasedNames: Set<String> = []
 
     public private(set) var apps: [AppRef]
     /// What macOS calls an app in the languages of `Language.all`, by bundle id.
@@ -91,9 +142,16 @@ public struct AppIndex: Sendable {
     /// defaults (scan directories + NSWorkspace running applications), and
     /// only then is the default browser asked of macOS.
     public init(scanDirs: [URL]? = nil, running: [AppRef]? = nil, defaultBrowser: String? = nil) {
-        self.defaultBrowser = defaultBrowser ?? (scanDirs == nil && running == nil ? AppIndex.systemBrowser() : nil)
+        let browser = defaultBrowser ?? (scanDirs == nil && running == nil ? AppIndex.systemBrowser() : nil)
+        self.init(installed: Self.scan(scanDirs ?? Self.defaultScanDirs),
+                  running: running ?? Self.runningApplications(), defaultBrowser: browser)
+    }
+
+    private typealias Installed = (byBundle: [String: AppRef], localNames: [String: [String]])
+
+    private static func scan(_ dirs: [URL]) -> Installed {
         var byBundle: [String: AppRef] = [:]
-        let dirs = scanDirs ?? AppIndex.defaultScanDirs
+        var localNames: [String: [String]] = [:]
         if let cached = AppIndex.loadCached(dirs: dirs) {
             localNames = cached.localNames
             for app in cached.apps where byBundle[app.bundleId] == nil {
@@ -114,18 +172,40 @@ public struct AppIndex: Sendable {
             }
             AppIndex.saveCached(apps: Array(byBundle.values), localNames: localNames, dirs: dirs)
         }
-        let runningApps = running ?? AppIndex.runningApplications()
-        for app in runningApps where byBundle[app.bundleId] == nil {
-            byBundle[app.bundleId] = app
+        return (byBundle, localNames)
+    }
+
+    private init(installed: Installed, running: [AppRef], defaultBrowser: String?) {
+        self.defaultBrowser = defaultBrowser
+        localNames = installed.localNames
+        var byBundle = installed.byBundle
+        for app in running {
+            if let existing = byBundle[app.bundleId] {
+                if app.name != existing.name {
+                    var names = localNames[app.bundleId] ?? []
+                    if !names.contains(app.name) {
+                        names.append(app.name)
+                        localNames[app.bundleId] = names
+                    }
+                }
+            } else {
+                byBundle[app.bundleId] = app
+            }
         }
         apps = byBundle.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         // Build after merging running apps, whether the scan was cached or fresh.
         for app in apps {
+            lowercasedNames.insert(app.name.lowercased())
             let key = AppIndex.joined(app.name)
             ownNames[key, default: []].append(app)
             // A nickname and the name macOS gives the app can be identical.
             var names = Set((localNames[app.bundleId] ?? []).map(AppIndex.joined))
             names.formUnion(Self.nicknamesByApp[key] ?? [])
+            // Finder lives in CoreServices, outside the scan. Its running
+            // entry can have only the localized name (for example, 访达).
+            if app.bundleId == "com.apple.finder", key != "finder" {
+                names.insert("finder")
+            }
             for name in names where !name.isEmpty {
                 translatedNames[name, default: []].append(app)
             }
@@ -144,6 +224,15 @@ public struct AppIndex: Sendable {
         return AppRef(bundleId: bundleId, name: name, url: url.path)
     }
 
+    /// macOS bundles store Chinese under region/script tags (`zh_CN`, `zh-Hans`,
+    /// `zh_TW`, `zh_HK`, `zh-Hant`) rather than bare `zh`.
+    static let localNameCodes: [String] = Language.translated.flatMap { code in
+        switch code {
+        case "zh": ["zh", "zh_CN", "zh-Hans", "zh_TW", "zh_HK", "zh-Hant"]
+        default: [code]
+        }
+    }
+
     /// The translated names of an app: from one table for all languages, as Apple's apps have
     /// it, or from a file for each.
     private static func readLocalNames(_ url: URL) -> [String] {
@@ -152,9 +241,12 @@ public struct AppIndex: Sendable {
             return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         }
         let table = dictionary("InfoPlist.loctable")
-        return Language.translated.compactMap { code in
+        var seen: Set<String> = []
+        return localNameCodes.compactMap { code in
             let strings = table?[code] as? [String: Any] ?? dictionary("\(code).lproj/InfoPlist.strings")
-            return (strings?["CFBundleDisplayName"] ?? strings?["CFBundleName"]) as? String
+            guard let name = (strings?["CFBundleDisplayName"] ?? strings?["CFBundleName"]) as? String,
+                  seen.insert(name).inserted else { return nil }
+            return name
         }
     }
 
@@ -172,8 +264,8 @@ public struct AppIndex: Sendable {
               let json = JSON.parseOptional(text),
               let recorded = json.get("dirs")?.arrayValue,
               let appsValue = json.get("apps")?.arrayValue,
-              // Written before there was another language.
-              json.get("languages")?.arrayValue?.compactMap(\.stringValue) == Language.translated
+              // Written before there was another language or locale mapping.
+              json.get("languages")?.arrayValue?.compactMap(\.stringValue) == localNameCodes
         else { return nil }
         var mtimes: [String: Double] = [:]
         for entry in recorded {
@@ -217,7 +309,7 @@ public struct AppIndex: Sendable {
             ])
         }
         let text = JSON.stringify(.object([
-            ("languages", .array(Language.translated.map { .string($0) })),
+            ("languages", .array(localNameCodes.map { .string($0) })),
             ("dirs", .array(dirEntries)), ("apps", .array(appEntries)),
         ]))
         let directory = cacheURL.deletingLastPathComponent()

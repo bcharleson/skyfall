@@ -24,6 +24,8 @@ public enum NextStep: Sendable {
     case complete
     /// The request leaves something open that only the person can say.
     case ask(String)
+    /// The request asks for something Skyfall cannot do.
+    case refuse(String)
     /// It is not, or nobody can tell, and no step stands out.
     case stuck
 }
@@ -181,8 +183,10 @@ func isFinished(part: String, payload: String?, done: [String], appName: String?
 }
 
 private func wantsCreation(_ part: String) -> Bool {
-    words(part).contains(where: creationWords.contains)
-        || CREATION_VERBS.contains(words(part).first ?? "")
+    // "Schedule a meeting" makes an event; "show my schedule" does not.
+    let verb = words(withoutPoliteOpening(part)).first ?? ""
+    return words(part).contains(where: creationWords.contains)
+        || CREATION_VERBS.contains(verb) || verb == "schedule"
 }
 
 /// A control that makes something new, going by its label.
@@ -460,6 +464,14 @@ public func planNextStep(
         if let combo = keyRequest(part) { return !hasPressed(combo, asOf: index) }
         if windowCommand(part) != nil { return !hasMoved(asOf: index) }
         guard let wanted = switchRequest(part) else {
+            // "Start Test" shares a word with "End Test". When a later
+            // request names a button on screen, look for its own click.
+            if index > 0, let target = Language.clickTarget(part) {
+                let label = normalizeLabel(target)
+                if elements.contains(where: { $0.enabled && $0.role == "AXButton" && normalizeLabel($0.label) == label }) {
+                    return !hasClicked(label, done.map(normalizeLabel))
+                }
+            }
             return !isFinished(part: part, payload: text(of: part), done: done, appName: appName)
         }
         // The switch itself says whether it is done. Out of view, the history
@@ -573,6 +585,9 @@ public func planNextStep(
             windowCommand(part) != nil || !hasClicked(command.label, done) {
             return PlannedStep(step: .click(command))
         }
+        if refusesWindowSize(part, screen: usable, menus: menus) {
+            return PlannedStep(step: .refuse(windowSizeRefusal))
+        }
         let (offered, overflow) = screenCandidates(
             windowCommand(part) == nil ? usable
                 : elements.filter { element in
@@ -582,8 +597,8 @@ public func planNextStep(
         )
         guard !offered.isEmpty else { continue }
         for task in phrasings(of: part, done: done, appName: appName) {
-            let pick = try model.decide(
-                offered.map { ModelElement(role: $0.role, label: $0.label) }, task: task, shortlist: nil
+            let pick = try decideClick(
+                model, offered.map { ModelElement($0) }, task: task, threshold: threshold
             )
             weakest = pick.p
             guard let index = pick.index, index < offered.count, pick.p >= threshold else { continue }

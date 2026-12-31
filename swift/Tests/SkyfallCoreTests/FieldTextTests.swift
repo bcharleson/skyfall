@@ -67,6 +67,49 @@ final class SilentModel: Model, @unchecked Sendable {
         #expect(fieldTarget([bar, city], task: "focus the smart search field")?.label == "smart search field")
     }
 
+    @Test("A missing or disabled field cannot be replaced by a partial match", arguments: [
+        ("Shipping City", "Billing City"), ("First Name", "Last Name"),
+        ("Mobile Phone", "Office Phone"), ("Postal Code", "Product Code"),
+    ])
+    func qualifiedField(wanted: String, other: String) throws {
+        let goal = "Type One in the title field and type Cedar in the \(wanted.lowercased()) field"
+        let fields = [item("Title", "AXTextField"), item(other, "AXTextField")]
+        func step(_ elements: [Element]) throws -> NextStep {
+            try planNextStep(
+                goal: goal, done: ["type \"One\" into Title"], elements: elements, appName: "Safari", model: SilentModel()
+            ).step
+        }
+        guard case .ask = try step(fields) else { Issue.record("missing \(wanted)"); return }
+        var target = item(wanted, "AXTextField")
+        target.enabled = false
+        guard case .ask = try step(fields + [target]) else { Issue.record("disabled \(wanted)"); return }
+        target.enabled = true
+        guard case .type("Cedar", let field) = try step(fields + [target]) else { Issue.record("no typing"); return }
+        #expect(field?.label == wanted)
+    }
+
+    @Test("A label shorter than the name said still answers to it", arguments: [
+        ("email address", "Email"), ("phone number", "Phone"), ("zip code", "ZIP"), ("youtube search", "Search"),
+    ])
+    func shorterLabel(said: String, label: String) {
+        #expect(fieldNamed(said, in: [item(label, "AXTextField"), item("Billing City", "AXTextField")])?.label == label)
+    }
+
+    @Test("The label with more of the words said wins, and a tie is asked about")
+    func shorterLabels() {
+        let city = item("City", "AXTextField")
+        #expect(fieldNamed("shipping city", in: [city, item("Shipping City", "AXTextField")])?.label == "Shipping City")
+        #expect(fieldNamed("shipping city", in: [city, item("Shipping", "AXTextField")]) == nil)
+    }
+
+    @Test("A field label may include extra words, and recipient names are alternatives")
+    func fieldAliases() {
+        #expect(fieldNamed("shipping city", in: [item("Shipping City (required)", "AXTextField")]) != nil)
+        for label in ["To", "Recipient", "Recipients"] {
+            #expect(fieldNamed("to", in: [item(label, "AXTextField")])?.label == label)
+        }
+    }
+
     @Test("ARIA combobox search inputs beat the browser address bar without hijacking plain typing")
     func comboboxSearchField() {
         #expect(isTextField("AXComboBox"))
@@ -197,6 +240,64 @@ final class SilentModel: Model, @unchecked Sendable {
             goal: "Look at the draft for Dana", done: ["click Drafts"], elements: [item("Send")],
             appName: "Mail", model: model
         ).step else { Issue.record("sent it"); return }
+    }
+
+    @Test("Scheduling something makes it; a schedule that is only named does not", arguments: [
+        ("Schedule a meeting", true), ("Please schedule lunch with Priya on Friday", true),
+        ("Show my work schedule", false),
+    ])
+    func scheduling(goal: String, creates: Bool) throws {
+        let model = SilentModel()
+        model.pick = "Add Event"
+        let step = try planNextStep(
+            goal: goal, done: [], elements: [item("Inbox"), item("Add Event")], appName: "Calendar", model: model
+        ).step
+        var clicked = false
+        if case .click(let element) = step { clicked = element.label == "Add Event" }
+        #expect(clicked == creates)
+    }
+}
+
+@Suite struct ClickCompletionTests {
+    @Test("Two named buttons sharing a word each need their own click", arguments: [
+        ("Start Test", "End Test"), ("Show Details", "Hide Details"),
+        ("Blue Team", "Red Team"), ("Load Preview", "Export Preview"),
+    ])
+    func sharedWord(first: String, second: String) throws {
+        let model = SilentModel()
+        model.pick = second
+        func next(_ done: [String]) throws -> NextStep {
+            try planNextStep(
+                goal: "Click \(first) and then click \(second)", done: done,
+                elements: [item(second)], appName: "Fixture", model: model
+            ).step
+        }
+        let history = ["click \(first)"]
+        let step = try next(history)
+        guard case .click(let button) = step else { Issue.record("Expected \(second), got \(step)"); return }
+        #expect(button.label == second)
+        guard case .complete = try next(history + ["click \(second) (Row 2)"])
+        else { Issue.record("Both buttons have been clicked"); return }
+    }
+
+    @Test("A visible button still needs a model pick")
+    func noPick() throws {
+        let next = try planNextStep(
+            goal: "Click Start Test then tap the End Test button", done: ["click Start Test"],
+            elements: [item("End Test")], appName: "Fixture", model: SilentModel()
+        )
+        guard case .stuck = next.step else { Issue.record("Expected no action, got \(next.step)"); return }
+    }
+
+    @Test("A pending click still asks which of two matching buttons was meant")
+    func ambiguousSecondClick() throws {
+        let model = SilentModel()
+        model.pick = "End Test"
+        let next = try planNextStep(
+            goal: "Click Start Test then click end test", done: ["click Start Test"],
+            elements: [item("End Test"), item("End Test", y: 60)], appName: "Fixture", model: model
+        )
+        guard case .ask = next.step else { Issue.record("Expected a question, got \(next.step)"); return }
     }
 }
 

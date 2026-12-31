@@ -79,6 +79,25 @@ import Testing
         #expect(url("在youtube搜索猫")?.contains("youtube.com/results?search_query=") == true)
     }
 
+    @Test("A fullwidth comma may follow a polite opening", arguments: [
+        ("请", "打开 Safari。"), ("請", "打開 Safari。"), ("帮我", "复制。"),
+        ("幫我", "貼上。"), ("麻烦", "按回车。"), ("请", "向下滚动。"),
+        ("请", "复制，然后粘贴。"), ("请", "查找红色，蓝色。"),
+    ])
+    func openingComma(opening: String, command: String) throws {
+        let expected = try #require(parseRequest(command))
+        for gap in [",", "，", "， "] {
+            #expect(parseRequest(opening + gap + command) == expected)
+        }
+    }
+
+    @Test("Only the comma after the opening is removed")
+    func preserveText() {
+        #expect(withoutPoliteOpening("请，") == "请，")
+        #expect(withoutPoliteOpening("type 请，保存") == "type 请，保存")
+        #expect(withoutPoliteOpening("请， 不要点击保存。") == "不要点击保存。")
+    }
+
     @Test("Two Chinese commands in one stay as they were said and are taken apart at 并")
     func compounds() {
         #expect(Language.inEnglish("打开 Safari 并向下滚动") == "打开 Safari 并向下滚动")
